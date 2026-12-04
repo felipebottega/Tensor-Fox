@@ -1,3 +1,7 @@
+.idea/
+.vscode/
+venv/
+.venv/
 *.pyo
 *.pyc
 /**/__pycache/
