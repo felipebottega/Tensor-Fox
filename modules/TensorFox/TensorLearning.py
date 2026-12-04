@@ -11,7 +11,7 @@ import TensorFox.TensorFox as tfx
 
 def normalization(X, method='mean_normalization'):
     """
-    Normalize data by shifting all data by a certain constant, and dividing all data by other certain constant. The
+    Normalize data by shifting all data by a certain constant, and dividing all data by a other certain constant. The
     program returns the normalized data X = (X - mu)/sigma. In the case the user want to return to the original format,
     set X = sigma*X + mu.
 
@@ -734,7 +734,7 @@ def cpd_predictions(X_test, W, U, mu=0, sigma=1):
     return predictions
 
 
-def simplify_model(W, r, options=False):
+def simplify_model(W, r, options=None):
     """
     With the set of weights W, obtained after training and testing, we can construct the corresponding coordinate
     tensors and compute a rank-r CPD for them. The idea is to simplify the model, using less rank-1 terms.
@@ -923,7 +923,7 @@ def data2tens(X, Y, num_samples=None, p=0, var_type='float', display=True):
     return T, X, Y
 
 
-def mlsvd_train(T, r, options=False):
+def mlsvd_train(T, r, options=None):
     """
     Compute MLSVD (Multilinear Singular Value Decomposition) of T, a tensor of shape m x n x p. More precisely, we have
     that T = (U1, U2, U3)*S (in fact, S is truncated so this is an approximation), where S is a R1 x R2 x R3 tensor (we
@@ -967,10 +967,10 @@ def mlsvd_train(T, r, options=False):
     if options.display == 3:
         S, U, UT, sigmas, rel_error = tfx.cmpr.mlsvd(T, Tsize, r, options)       
     else:
-        S, U, UT, sigmas = tfx.cmpr.mlsvd(T, Tsize, r, options)
+        S, U, UT, sigmas, _ = tfx.cmpr.mlsvd(T, Tsize, r, options)
 
     R1, R2, R3 = S.shape
-    U1, U2, U3 = U
+    U1, U2, U3 = (None, np.identity(R2), None) if U is None else U
 
     # Sometimes the MLSVD may truncate the last dimension p. We have to repeat the training in this case.
     if R3 != num_classes:
@@ -980,8 +980,7 @@ def mlsvd_train(T, r, options=False):
         F, U2 = 0, 0
     else:
         success = True
-        S1 = tfx.cnv.unfold(S, 1)
-        F = tfx.mlinalg.multilin_mult([np.identity(R1), np.identity(R2), U3], S1, S.shape)
+        F = S.copy() if U is None else tfx.mlinalg.multilin_mult([np.identity(R1), np.identity(R2), U3], tfx.cnv.unfold(S, 1), S.shape)
         print('MLSVD shape:', F.shape)
         if options.display == 3:
             print('Error:', rel_error)

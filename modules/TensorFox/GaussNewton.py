@@ -16,11 +16,13 @@ from numpy import inf, mean, concatenate, empty, array, zeros, ones, identity, f
 from numpy.linalg import norm, solve, qr, LinAlgError
 from numpy.random import randint
 import sys
+import time
 from numba import njit
 from copy import deepcopy
 
 # Tensor Fox modules
 import TensorFox.Alternating_Least_Squares as alsq
+import TensorFox.Auxiliar as aux
 import TensorFox.Conversion as cnv
 import TensorFox.Critical as crt
 import TensorFox.MultilinearAlgebra as mlinalg
@@ -90,6 +92,7 @@ def dGN(T, factors, R, options):
     cg_maxiter = options.cg_maxiter 
     cg_factor = options.cg_factor 
     cg_tol = options.cg_tol
+    profile = options.profile
 
     # Verify if some factor should be fixed or not. This only happens when the bicpd function was called.
     L = len(factors)
@@ -100,23 +103,29 @@ def dGN(T, factors, R, options):
             fix_mode = l
             orig_factors[l] = deepcopy(factors[l][0])
             factors[l] = factors[l][0]
+            inner_method = options.bi_method_parameters[0]
+            if inner_method == 'cg':
+                cg_factor = options.bi_method_parameters[1]
+            else:
+                cg_maxiter = options.bi_method_parameters[1]
+            cg_tol = options.bi_method_parameters[2]
 
+    if profile:
+        start = time.time()
     # Set the other variables.
     dims = T.shape
     Tsize = norm(T)
-    error = 1
     best_error = inf
     stop = 5
     if type(init_damp) == list:
         damp = init_damp[0]
     else:
-        damp = init_damp * mean(np.abs(T))
+        damp = init_damp * crt.mean_abs(T)
     const = 1 + int(maxiter / 10)
     
-    # The program is encouraged to make more iterations for small problems. 
-    if R * sum(dims) <= 100: 
-        print("-> Small problem detected (R * sum(dims) <= 100). All the convergence tolerances (tol, tol_step, tol_improv, tol_grad) have been set to zero.", file=sys.stderr)
-        tol = 0
+    # The program is encouraged to make more iterations for small CPD. 
+    if R * sum(dims) <= 1000: 
+        tol = 1e-16
         tol_step = 0
         tol_improv = 0
         tol_grad = 0
@@ -134,9 +143,26 @@ def dGN(T, factors, R, options):
     # Prepare data to use in each Gauss-Newton iteration.
     data = prepare_data(dims, R)
 
-    # Compute unfoldings.
-    Tl = [cnv.unfold_C(T, l+1) for l in range(L)]
-    T1_approx = zeros(Tl[0].shape, dtype=float64)
+    if (inner_method == 'als' or (type(inner_method) == list and 'als' in inner_method)) and not (T.flags.c_contiguous or T.flags.f_contiguous):
+        T = np.ascontiguousarray(T)
+
+    # Only the unfolding used by the error computation is needed.
+    # For contiguous tensors it can be represented without copying T.
+    if T.flags.c_contiguous:
+        T1 = T.ravel(order='C').reshape((dims[-1], -1), order='F')
+        reverse_norm = True
+    elif T.flags.f_contiguous:
+        T1 = T.reshape((dims[0], -1), order='F')
+        reverse_norm = False
+    else:
+        T1 = cnv.unfold_C(T, 1)
+        reverse_norm = False
+
+    Tl = [T1]
+
+    if profile:
+        end = time.time()
+        print(f"dGN preparation: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
     if display > 1:
         if display == 4:
@@ -158,6 +184,8 @@ def dGN(T, factors, R, options):
                   '| {:^10}'.format('Predicted error'),
                   '| {:^10}'.format('# Inner iterations'))
 
+    error = cnv.cpd_error(Tl[0], factors[::-1] if reverse_norm else factors) / Tsize
+
     # START GAUSS-NEWTON ITERATIONS
 
     for it in range(maxiter):
@@ -168,11 +196,11 @@ def dGN(T, factors, R, options):
         # Computation of the Gauss-Newton iteration formula to obtain the new point x + y, where x is the 
         # previous point and y is the new step obtained as the solution of min_y |Ay - b|.
         inner_parameters = damp, inner_method, cg_maxiter, cg_factor, cg_tol, tol_jump, symm, factors_norm, fix_mode
-        T1_approx, factors, x, y, grad, itn, residualnorm, error = \
-            compute_step(Tsize, Tl, T1_approx, factors, orig_factors, data, x, y, inner_parameters, it, old_error, options)
+        factors, x, y, grad, itn, residualnorm, error, denominator = \
+            compute_step(Tsize, T, Tl, reverse_norm, factors, orig_factors, data, x, y, inner_parameters, it, old_error, options)
 
         # Update gain ratio and damping parameter. 
-        gain_ratio = update_gain_ratio(damp, old_error, error, Tsize, old_x, x, grad)
+        gain_ratio = update_gain_ratio(old_error, error, Tsize, denominator)
         damp = update_damp(damp, init_damp, gain_ratio, it)
 
         # Update best solution.
@@ -184,6 +212,8 @@ def dGN(T, factors, R, options):
         errors[it] = error
         step_sizes[it] = norm(x - old_x) / norm(old_x)
         gradients[it] = norm(grad, inf)
+        # Use the balanced point in the next dGN iteration.
+        x = concatenate([factors[l].flatten('F') for l in range(L)])
         if it == 0:
             improv[it] = errors[it]
         else:
@@ -252,7 +282,7 @@ def dGN(T, factors, R, options):
     return best_factors, step_sizes, errors, improv, gradients, stop
 
 
-def compute_step(Tsize, Tl, T1_approx, factors, orig_factors, data, x, y, inner_parameters, it, old_error, options):
+def compute_step(Tsize, T, Tl, reverse_norm, factors, orig_factors, data, x, y, inner_parameters, it, old_error, options):
     """    
     This function uses the chosen inner method to compute the next step.
     """
@@ -260,33 +290,47 @@ def compute_step(Tsize, Tl, T1_approx, factors, orig_factors, data, x, y, inner_
     # Initialize first variables.
     L = len(factors)
     damp, inner_method, cg_maxiter, cg_factor, cg_tol, tol_jump, symm, factors_norm, fix_mode = inner_parameters
+    profile = options.profile
     if type(inner_method) == list:
         inner_method = inner_method[it]
 
     # Call the inner method.
     if inner_method == 'cg':
         cg_maxiter = 1 + (L-2) * int(cg_factor * randint(1 + it**0.4, 2 + it**0.9))
-        y, grad, JT_J_grad, itn, residualnorm = cg(Tl, factors, data, y, damp, cg_maxiter, cg_tol, options)
+        y, grad, JT_J_grad, itn, residualnorm = cg(T, factors, data, y, damp, cg_maxiter, cg_tol, options)
         
     elif inner_method == 'cg_static':
-        y, grad, JT_J_grad, itn, residualnorm = cg(Tl, factors, data, y, damp, cg_maxiter, cg_tol, options)
+        y, grad, JT_J_grad, itn, residualnorm = cg(T, factors, data, y, damp, cg_maxiter, cg_tol, options)
 
     elif inner_method == 'als':
-        factors = alsq.als_iteration(Tl, factors, fix_mode)
+        if profile:
+            start = time.time()
+        factors = alsq.als_iteration(T, factors, fix_mode)
         x = concatenate([factors[l].flatten('F') for l in range(L)])
         y *= 0
+        if profile:
+            end = time.time()
+            print(f"dGN inner ALS iteration {it+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
         
     elif inner_method == 'direct':
-        y, grad, itn, residualnorm = direct(Tl, factors, data, y, damp)
+        if profile:
+            start = time.time()
+        y, grad, itn, residualnorm = direct(T, factors, data, y, damp)
+        if profile:
+            end = time.time()
+            print(f"dGN direct step {it+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
     else:
         sys.exit("Wrong inner method name. Must be 'cg', 'cg_static', 'als' or 'direct'.")
 
     # Update results.
+    old_x = x
+    if profile:
+        start = time.time()
     x = x + y
 
     # Balance and transform factors.
-    factors = cnv.x2cpd(x, factors)
+    factors = cnv.x2cpd(x, factors, eq=True if fix_mode==-1 else False)
     factors = cnv.transform(factors, symm, factors_norm)
 
     # Some mode may be fixed when the bicpd is called.
@@ -294,26 +338,57 @@ def compute_step(Tsize, Tl, T1_approx, factors, orig_factors, data, x, y, inner_
         for l in range(L):
             if fix_mode == l:
                 factors[l] = deepcopy(orig_factors[l])
+    if profile:
+        end = time.time()
+        print(f"dGN factor update iteration {it+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
     # Compute error.
-    T1_approx = cnv.cpd2unfold1(T1_approx, factors)
-    error = crt.fastnorm(Tl[0], T1_approx) / Tsize
+    if profile:
+        start = time.time()
+    error = cnv.cpd_error(Tl[0], factors[::-1] if reverse_norm else factors) / Tsize
+    if profile:
+        end = time.time()
+        print(f"dGN error iteration {it+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
     
     # Sometimes the step is too bad and increase the error by much. In this case we discard the computed step and
     # use the DogLeg method to compute the next step.
-    if it > 3:
+    if it > 3 and fix_mode == -1:
         if inner_method == 'cg' or inner_method == 'cg_static':
             if error > tol_jump * old_error:
-                x = x - y
-                factors, x, y, error = compute_dogleg_steps(Tsize, Tl, T1_approx, factors, grad, JT_J_grad, x, y, error, inner_parameters)
+                if profile:
+                    start = time.time()
+                x = concatenate([factors[l].flatten('F') for l in range(L)]) - y
+                factors, x, y, error = compute_dogleg_steps(Tsize, T, Tl, reverse_norm, factors, data, x, y, damp,
+                                                             cg_maxiter, cg_tol, symm, factors_norm, options)
+                factors = cnv.equalize(factors, factors[0].shape[1])
+
+                # Compute the predicted reduction from the original dGN point.
+                old_factors = cnv.x2cpd(old_x, deepcopy(factors), eq=False)
+                Gr, P1, P2 = data[:3]
+                gramians(old_factors, Gr, P1, P2)
+                denominator = model_reduction(old_factors, data, grad, x - old_x)
+                if profile:
+                    end = time.time()
+                    print(f"dGN DogLeg iteration {it+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+                return factors, x, y, grad, itn, residualnorm, error, denominator
 
     if inner_method == 'als':
-        return T1_approx, factors, x, y, [nan], '-', Tsize*error, error
+        return factors, x, y, [nan], '-', Tsize*error, error, nan
 
-    return T1_approx, factors, x, y, grad, itn, residualnorm, error
+    # The CG residual is orthogonal to the computed step.
+    if fix_mode != -1:
+        x = concatenate([factors[l].flatten('F') for l in range(L)])
+        y = x - old_x
+        old_factors = cnv.x2cpd(old_x, deepcopy(factors), eq=False)
+        denominator = model_reduction(old_factors, data, grad, y)
+    else:
+        Gamma = data[8]
+        denominator = dot(y, grad + damp * Gamma * y)
+
+    return factors, x, y, grad, itn, residualnorm, error, denominator
 
 
-def cg(Tl, factors, data, y, damp, maxiter, tol, options):
+def cg(T, factors, data, y, damp, maxiter, tol, options, is_dogleg=False):
     """
     Conjugate gradient algorithm specialized to the tensor case.
     """
@@ -321,8 +396,10 @@ def cg(Tl, factors, data, y, damp, maxiter, tol, options):
     L = len(factors)
     R = factors[0].shape[1]
     dims = array([factors[l].shape[0] for l in range(L)])
+    profile = options.profile
+    
     # The program is encouraged to make more CG iterations for small problems. 
-    if R * sum(dims) > 100: 
+    if R * sum(dims) > 1000: 
         maxiter = min(maxiter, R * sum(dims))
     else:
         tol = 0
@@ -331,34 +408,65 @@ def cg(Tl, factors, data, y, damp, maxiter, tol, options):
     Gr, P1, P2, A, B, P_VT_W, result, result_tmp, Gamma, gamma, sum_dims, M, residual_cg, P, Q, z, g, JT_J_grad, N, gg = data
 
     # Compute the values of all arrays.
+    if profile:
+        start = time.time()
     Gr, P1, P2 = gramians(factors, Gr, P1, P2)
     Gamma, gamma = regularization(Gamma, gamma, P1, dims, sum_dims)
-    M = precond(Gamma, gamma, M, damp, dims, sum_dims)    
+    M = precond(Gamma, P1, M, damp, dims, sum_dims)    
     y *= 0
+    if profile:
+        end = time.time()
+        print(f"CG Gram matrices and preconditioner: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
     # Compute grad.
-    grad = -compute_grad(Tl, factors, P1, g, N, gg, dims, sum_dims)
+    if profile:
+        start = time.time()
+    grad = -compute_grad(T, factors, P1, g, N, gg, dims, sum_dims)
+    if profile:
+        end = time.time()
+        print(f"CG gradient: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
     # Compute J^T*J*grad.
+    if profile:
+        start = time.time()
     V = [ grad[sum_dims[l]: sum_dims[l+1]].reshape(R, dims[l]) for l in range(L) ]
     for l in range(L):
         dot(V[l], factors[l], out=A[l])
         dot(V[l].T, P1[l], out=B[l])        
     JT_J_grad = matvec(factors, P2, P_VT_W, result, result_tmp, JT_J_grad, A, B, dims, sum_dims)
+    if profile:
+        end = time.time()
+        print(f"CG Gauss-Newton matrix-gradient product: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
     # Compute initial variables for CG.        
     residual_cg = M * grad
-    P = residual_cg
+    P = residual_cg.copy()
     residualnorm = dot(residual_cg.T, residual_cg)
+
+    # Skip CG iterations if the initial guess already satisfies the linear system.
     if residualnorm == 0.0:
-        residualnorm = 1e-6
+        condition_numbers(factors, damp, options, P1, P2, sum_dims, Gamma, M, is_dogleg)
+        return M * y, grad, JT_J_grad, 0, residualnorm
 
     # CG iterations.
+    if profile:
+        start = time.time()
     y, itn, residualnorm = cg_iterations(factors, P1, P2, A, B, P_VT_W, result, result_tmp, M, P,
                                          Gamma, damp, z, residual_cg, residualnorm, y, tol, maxiter, dims, sum_dims)
-                                         
-    # Save condition numbers of intermediate matrices. Only for display = 4, since these are heavy computations.
-    if options.display == 4 and not options.refine:
+    if profile:
+        end = time.time()
+        print(f"CG iterations: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+
+    condition_numbers(factors, damp, options, P1, P2, sum_dims, Gamma, M, is_dogleg)
+
+    return M * y, grad, JT_J_grad, itn + 1, residualnorm
+
+
+def condition_numbers(factors, damp, options, P1, P2, sum_dims, Gamma, M, is_dogleg):
+    """
+    Save condition numbers of intermediate matrices. Only for display = 4, since these are heavy computations.
+    """
+    if options.display == 4 and not options.refine and not is_dogleg:
         H = hessian(factors, P1, P2, sum_dims)
         Hd = H + damp * diag(Gamma)
         Hp = M[:, None] * Hd * M[None, :]
@@ -367,7 +475,7 @@ def cg(Tl, factors, data, y, damp, maxiter, tol, options):
         cond_Hp = np.linalg.cond(Hp)
         options.conditioning.append([cond_H, cond_Hd, cond_Hp, damp])
 
-    return M * y, grad, JT_J_grad, itn + 1, residualnorm
+    return
 
 
 def cg_iterations(factors, P1, P2, A, B, P_VT_W, result, result_tmp, M, P,
@@ -409,29 +517,50 @@ def cg_iterations(factors, P1, P2, A, B, P_VT_W, result, result_tmp, M, P,
     return y, itn, residualnorm
 
 
-def compute_grad(Tl, factors, P1, g, N, gg, dims, sum_dims):
+def compute_grad(T, factors, P1, g, N, gg, dims, sum_dims):
     """
     This function computes the gradient of the error function.
     """
 
-    # Initialize first variables.
     L = len(factors)
     R = factors[0].shape[1]
+    split = L//2
 
-    # Main computations.
+    # Reverse the modes of Fortran-contiguous tensors to avoid copying T.
+    if T.flags.f_contiguous and not T.flags.c_contiguous:
+        T = T.T
+        fs = factors[::-1]
+        Ns = N[::-1]
+    else:
+        fs = factors
+        Ns = N
+
+    # Compute the Khatri-Rao products of the two groups of factors.
+    A = fs[0]
+    for l in range(1, split):
+        A = (A[:, None, :] * fs[l][None, :, :]).reshape(-1, R)
+
+    B = fs[split]
+    for l in range(split+1, L):
+        B = (B[:, None, :] * fs[l][None, :, :]).reshape(-1, R)
+
+    # Contract each group with T for all rank components simultaneously.
+    M = T.reshape(A.shape[0], B.shape[0])
+    P = (M @ B).reshape(*T.shape[:split], R)
+    Q = (A.T @ M).T.reshape(*T.shape[split:], R)
+
+    # Compute the remaining contractions within each group.
+    for part, group, offset in [(P, fs[:split], 0), (Q, fs[split:], split)]:
+        size = len(group)
+        for i in range(size):
+            args = [part, list(range(size)) + [size]]
+            for j in range(size):
+                if j != i:
+                    args.extend([group[j], [j, size]])
+            args.append([i, size])
+            Ns[offset+i][:] = np.einsum(*args, optimize=True)
+
     for l in range(L):
-        itr = [l for l in reversed(range(L))]
-        itr.remove(l)
-        M = factors[itr[0]]
-
-        # Compute Khatri-Rao products W^(L) ⊙ ... ⊙ W^(l+1) ⊙ W^(l-1) ⊙ ... ⊙ W^(1).
-        for ll in range(L-2):
-            tmp = M
-            dim1, dim2 = tmp.shape[0], dims[itr[ll+1]]
-            M = empty((dim1 * dim2, R), dtype=float64)
-            M = mlinalg.khatri_rao(tmp, factors[itr[ll+1]], M)
-
-        dot(Tl[l], M, out=N[l])
         dot(factors[l], P1[l], out=gg[l])
         g[sum_dims[l]: sum_dims[l+1]] = (gg[l] - N[l]).T.ravel()
 
@@ -480,13 +609,31 @@ def prepare_data(dims, R):
     return data
 
 
-def update_gain_ratio(damp, old_error, error, Tsize, old_x, x, grad):
+def model_reduction(factors, data, grad, y):
+    """
+    Compute the reduction predicted by the linearized residual for a given step.
+    """
+
+    L = len(factors)
+    R = factors[0].shape[1]
+    dims = [factors[l].shape[0] for l in range(L)]
+    Gr, P1, P2, A, B, P_VT_W, result, result_tmp, Gamma, gamma, sum_dims, M, residual_cg, P, Q, z, g, JT_J_grad, N, gg = data
+
+    V = [y[sum_dims[l]: sum_dims[l+1]].reshape(R, dims[l]) for l in range(L)]
+    for l in range(L):
+        dot(V[l], factors[l], out=A[l])
+        dot(V[l].T, P1[l], out=B[l])
+    z = matvec(factors, P2, P_VT_W, result, result_tmp, z, A, B, dims, sum_dims)
+
+    return dot(y, 2*grad - z)
+
+
+def update_gain_ratio(old_error, error, Tsize, denominator):
     """
     Update gain ratio.
     """
     
     numerator = (Tsize**2) * (old_error**2 - error**2)
-    denominator = dot(x - old_x, grad + damp*(x - old_x))
     
     if denominator != 0.0:
         gain_ratio = gain_ratio = numerator / denominator
@@ -608,7 +755,7 @@ def regularization(Gamma, gamma, P1, dims, sum_dims):
             s = tmp
         for r in range(R):
             gamma[l, r] = abs(P1[l][r, r])
-    gamma = tmp * np.sqrt(gamma)
+    gamma = sqrt(s) * np.sqrt(gamma)
 
     for l in range(L):
         for r in range(R):
@@ -618,27 +765,28 @@ def regularization(Gamma, gamma, P1, dims, sum_dims):
 
 
 @njit(nogil=True)
-def precond(Gamma, gamma, M, damp, dims, sum_dims):
+def precond(Gamma, P1, M, damp, dims, sum_dims):
     """
     This function constructs a preconditioner in order to accelerate the Conjugate Gradient function. It is a diagonal
-    preconditioner designed to make Jf^T*J + damp*I a unit diagonal matrix. Since the matrix is diagonally dominant,
+    preconditioner designed to make Jf^T*J + damp*Gamma a unit diagonal matrix. Since the matrix is diagonally dominant,
     the result will be close to the identity matrix (the equalize function does that). Therefore, it will have its 
     eigenvalues clustered together.
     """
 
-    L, R = gamma.shape
+    L = len(dims)
+    R = P1.shape[1]
 
     for l in range(L):
         for r in range(R):
             M[sum_dims[l] + r*dims[l]: sum_dims[l] + (r+1)*dims[l]] = \
-                gamma[l, r]**2 + damp**2 * Gamma[sum_dims[l] + r*dims[l]: sum_dims[l] + (r+1)*dims[l]]**2
+                P1[l, r, r] + damp * Gamma[sum_dims[l] + r*dims[l]: sum_dims[l] + (r+1)*dims[l]]
 
     M = 1/sqrt(M)
 
     return M
 
 
-def direct(Tl, factors, data, y, damp):
+def direct(T, factors, data, y, damp):
     """
     This function computes the next dGN step using a direct method. It is very heavy computationally since it
     constructs the full Hessian matrix. Do not use this function for large problems.
@@ -654,8 +802,8 @@ def direct(Tl, factors, data, y, damp):
     # Compute the values of all arrays.
     Gr, P1, P2 = gramians(factors, Gr, P1, P2)
     Gamma, gamma = regularization(Gamma, gamma, P1, dims, sum_dims)
-    M = precond(Gamma, gamma, M, damp, dims, sum_dims)
-    grad = -compute_grad(Tl, factors, P1, g, N, gg, dims, sum_dims)
+    M = precond(Gamma, P1, M, damp, dims, sum_dims)
+    grad = -compute_grad(T, factors, P1, g, N, gg, dims, sum_dims)
     H = hessian(factors, P1, P2, sum_dims)
     Hd = H + damp * diag(Gamma)
     MHd = ((Hd.T) * (M**2)).T
@@ -726,10 +874,13 @@ def compute_blocks(tmp2, factor, vec, dims, R, l, ll):
     return tmp2
 
 
-def compute_dogleg_steps(Tsize, Tl, T1_approx, factors, grad, JT_J_grad, x, y, error, inner_parameters):
+def compute_dogleg_steps(Tsize, T, Tl, reverse_norm, factors, data, x, y, damp, cg_maxiter, cg_tol, symm, factors_norm, options):
     """
     Compute Dogleg step.
     """
+
+    factors = cnv.x2cpd(x, factors, eq=False)
+    error = cnv.cpd_error(Tl[0], factors[::-1] if reverse_norm else factors) / Tsize
 
     count = 0
     best_x = x.copy()
@@ -742,12 +893,12 @@ def compute_dogleg_steps(Tsize, Tl, T1_approx, factors, grad, JT_J_grad, x, y, e
     while gain_ratio > 0:
         # Keep the previous value of x and error to compare with the new ones in the next iteration.
         old_x = x
-        old_y = y
         old_error = error
-        damp, inner_method, cg_maxiter, cg_factor, cg_tol, tol_jump, symm, factors_norm, fix_mode = inner_parameters
         
         # Apply dog leg method.
+        y, grad, JT_J_grad, itn, residualnorm = cg(T, factors, data, y, damp, cg_maxiter, cg_tol, options, is_dogleg=True)
         y = dogleg(y, grad, JT_J_grad, delta)
+        denominator = model_reduction(factors, data, grad, y)
         
         # Update results.
         x = x + y
@@ -755,15 +906,15 @@ def compute_dogleg_steps(Tsize, Tl, T1_approx, factors, grad, JT_J_grad, x, y, e
         # Balance and transform factors.
         factors = cnv.x2cpd(x, factors, eq=False)
         factors = cnv.transform(factors, symm, factors_norm)
+        x = concatenate([factors[l].flatten('F') for l in range(len(factors))])
 
         # Compute error.
-        T1_approx = cnv.cpd2unfold1(T1_approx, factors)
-        error = crt.fastnorm(Tl[0], T1_approx) / Tsize
+        error = cnv.cpd_error(Tl[0], factors[::-1] if reverse_norm else factors) / Tsize
 
         # Update gain ratio.
-        gain_ratio = update_gain_ratio(damp, old_error, error, Tsize, old_x, x, grad)
+        gain_ratio = update_gain_ratio(old_error, error, Tsize, denominator)
        
-        if error < old_error:
+        if error < best_error:
             best_x = x.copy()
             best_y = y.copy()
             best_error = error

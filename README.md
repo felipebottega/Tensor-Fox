@@ -27,14 +27,7 @@ Tensor Fox is a high performance package of multilinear algebra and tensor routi
 The only pre-requisite is to have **Python 3** installed. After this you just need to run the following command within your env:
 
     pip install TensorFox
-    
-The package `sparse_dot_mkl` won't work properly with `pip` (we explain in more detail at the end of this text). This package is responsible for accelerating sparse matrix multiplications. Tensor Fox still works without this package but it will use Scipy dot instead. I recommend installing [Miniconda](https://docs.conda.io/projects/conda/en/latest/user-guide/install/) and then create an env with the following:
-    
-    conda create --name tfx_env --channel defaults jupyter numpy pandas scipy scikit-learn matplotlib numba IPython sparse_dot_mkl  
-    conda install -c conda-forge sparse_dot_mkl
-    
-After this you may install TensorFox and everything will be fine. The channel must be `defaults`, otherwise Numpy won't be linked against MKL (see https://numpy.org/install/), which is necessary to work with `sparse_dot_mkl`. Finally, note that `jupyter` is optional, only if you want to work with jupyter notebooks. 
-
+	
 ### Tensor Fox Standalone Environment (only for Windows)
 
 If you prefer not to install Tensor Fox via pip, [this release](https://github.com/felipebottega/Tensor-Fox/releases/) provides a portable standalone environment with Python and all required dependencies already included. Simply extract the archive and follow the instructions in this release to start using Tensor Fox.
@@ -61,140 +54,281 @@ Now let's turn to the most important tool of Tensor Fox, the computation of the 
 
 ## :fox_face: Performance
 
-In the following we compare the performances of Tensor Fox and other known tensor packages: Tensorlab (version 3.0), Tensor Toolbox (version 3.1), Tensorly and TensorBox. Our first benchmark consists in measuring the effort for the other solvers to obtain a solution close to the Tensor Fox default. We compute the CPD of four fixed tensors:
+The following benchmarks compare Tensor Fox 2.0.0 with the implementation associated with the author's PhD thesis [11], referred to here as Tensor Fox 1.0.0 (v1). The experiments were performed on an Intel Core i7-9700 processor with 8 cores and 64 GB of RAM. For each tensor and method, 30 CPDs were computed with each version, using the default parameters except for the choice of method. The tables show the medians of the relative errors and running times.
 
- 1) *Swimmer*: This tensor was constructed in [this](https://github.com/felipebottega/Tensor-Fox/blob/master/tutorial/7-first_problem.ipynb) tutorial lesson. It is a set of 256 images of dimensions 32 x 32 representing a swimmer. Each image contains a torso (the invariant part) of 12 pixels in the center and four limbs of 6 pixels that can be in one of 4 positions. We proposed to use a rank R = 50 tensor to approximate it.
- 
- 2) *Handwritten digits*: This is a classic tensor in machine learning, it is the [MNIST](http://yann.lecun.com/exdb/mnist/}) database of handwritten digits. Each slice is a image of dimensions 20 x 20 of a handwritten digit. Also, each 500 consecutive slices correspond to the same digit, so the first 500 slices correspond to the digit 0, the slices 501 to 1000 correspond to the digit 1, and so on. We choose R = 150 as a good rank to construct the approximating CPD to this tensor. This tensor is also used [here](https://github.com/felipebottega/Tensor-Fox/blob/master/examples/digit_recognizer_cpd.ipynb), where we present a tensor learning technique for the problem of classification. 
- 
- 3) *Border rank*: The phenomenon of [border rank](https://en.wikipedia.org/wiki/Tensor_rank_decomposition#Border_rank) can make the CPD computation a challenging problem. The article [1] has a great discussion on this subject. In the same article they show a tensor of rank 3 and border rank 2. We choose to compute a CPD of rank R = 2 to see how the algorithms behaves when we try to approximate a problematic tensor by tensor with low rank. In theory it is possible to have arbitrarily good approximations. 
-			
- 4) *Matrix multiplication*: Matrix multiplication between square n x n matrices can be seen as a tensor of shape n² x n² x n². Since [Strassen](https://en.wikipedia.org/wiki/Strassen_algorithm) it is known that these multiplications can be made with less operations. For the purpose of testing we choose the small value n = 5 and the rank R = 92. However note that this is probably not the exact rank of the tensor (it is lower), so this test is about a strict low rank approximation of a difficult tensor.
- 
- **PS**: Tensor Fox relies on Numba, which makes compilations [just in time](http://numba.pydata.org/) (JIT). This means that the first run will compile the functions and this take some time. From the second time on there is no more compilations and the program should take much less time to finish the computations. Any measurement of performance should be made after the compilations are done. Additionally, be warned that changing the order of the tensor, the method of initialization or the method of the inner algorithm also triggers more compilations. Before running Tensor Fox for real we recommend to run it on a small tensor, just to make the compilations.
- 
- ### Procedure  
- 
- For each tensor we compute the CPD of TFX with default maximum number of iterations 100 times and retain the best result, i.e., the CPD with the smallest relative error. Let *err* be this error. Now let ALG be any other algorithm implemented by some of the mentioned libraries. We set the maximum number of iterations to *maxiter*, keep the other options with their defaults, and run ALG with these options 100 times. The only accepted solutions are the ones with relative error smaller that *err* + *err*/100. Between all accepted solutions we return the one with the smallest running time. If none solution is accepted, we increase *maxiter* by a certain amount and repeat. We try the values *maxiter*  = 5, 10, 50, 100, 150, ..., 900, 950, 1000, until there is an accepted solution. The running time associated with the accepted solution is the accepted time. These procedures favour all algorithms against TFX since we are trying to find a solution close to the solution of TFX with the minimum number of iterations. We remark that the iteration process is always initiated with a random point. The option to generate a random initial point is offered by all libraries, and we use each one they offer (sometimes random initialization was already the default option). There is no much difference in their initializations, which basically amounts to draw random factor matrices from the standard Gaussian distribution. The time to perform the MLSVD or any kind of preprocessing is included in the time measurements.
- 
- ### Results
- 
- We are using the following algorithms in this benchmark:
- 
-  * NLS: Tensorlab NLS without refinement
-  * NLSr: Tensorlab NLS with refinement
-  * Tlab-ALS: Tensorlab ALS withou refinement
-  * Tlab-ALSr: Tensorlab ALS with refinement
-  * MINF: Tensorlab MINF without refinement
-  * MINFr: Tensorlab MINF with refinement
-  * Tly-ALS: Tensorly ALS
-  * OPT: Tensor Toolbox OPT (with 'lbfgs' algorithm)
-  * fLMA: TensorBox fast Levenberg-Marquardt algorithm.
- 
- The first round of our benchmarks is showed below.
- 
- ![alt_text](https://github.com/felipebottega/Tensor-Fox/blob/master/readme_files/benchmarks1.png?raw=True)
-  
-  Now we consider another round of tests, but instead of fixed tensors we use a family of tensors. More precisely, we consider random tensors of shape *n* x *n* x ... x *n* and rank R = 5, where the entries of each factor matrix are drawn from the normal distribution (mean 0 and variance 1). First we consider fourth order tensors with shape *n* x *n* x *n* x *n*, for *n* = 10, 20, 30, 40, 50, 60, 70, 80. Since the Tensorlab's NLS performed very well in the previous tests, we use only this one for Tensorlab and start with this algorithm, making 20 computations for each dimension *n* and averaging the errors and time. After that we run the other algorithms adjusting their tolerance in order to match the NLS results. 
-  
- In all tests we tried to choose the options in order to speed up the algorithms without losing accuracy. For example, we noticed that it was unnecessary to use compression, detection of structure and refinement for the NLS algorithm. These routines are very expensive and didn't bring much extra precision, so they were disabled in order to make the NLS computations faster. Similarly we used the initialization 'svd' for Tensorly because it proved to be faster than 'random', and we used the algorithm 'lbfgs' for Tensor Toolbox OPT. Finally, for Tensor Fox we just decreased its tolerance in order to match the precision given by the NLS algorithm. The results are showed below. 
-  
-![alt_text](https://github.com/felipebottega/Tensor-Fox/blob/master/readme_files/benchmarks2.png?raw=True)
+### Third order tensors
 
- Next, we make the same procudure but this time we fixed *n* to *n* = 10 and increased the order, from order 3 to 8. These last tests shows an important aspect of Tensor Fox: it avoids the [curse of dimensionality](https://en.wikipedia.org/wiki/Curse_of_dimensionality), whereas the other algorithms still suffers from that. We consider random rank-5 tensors of shape 10 x 10 x 10, them 10 x 10 x 10 x 10, up to tensors of order 8, i.e., with shape 10 x 10 x 10 x 10 x 10 x 10 x 10 x 10, with the same distribution as before. For anyone interested in reproducing these tests, it is possible to generate these tensors with the command `tfx.gen_rand_tensor(dims, R)`.
- 
-![alt_text](https://github.com/felipebottega/Tensor-Fox/blob/master/readme_files/benchmarks3.png?raw=True)
+1) *Swimmer*: A set of 256 images of dimensions 32 x 32 representing a swimmer. Each image contains an invariant torso of 12 pixels and four limbs of 6 pixels that can be in one of four positions. The tensor has dimensions 32 x 32 x 256 and is approximated with rank R = 50. Its construction is illustrated in [this tutorial](https://github.com/felipebottega/Tensor-Fox/blob/master/tutorial/7-first_problem.ipynb).
+
+2) *Handwritten digits*: A tensor of dimensions 20 x 20 x 5000 containing images of handwritten digits from 0 to 9, with 500 images per digit. We compute a CPD with R = 150. See also [this example](https://github.com/felipebottega/Tensor-Fox/blob/master/examples/digit_recognizer_cpd.ipynb) of tensor learning for classification.
+
+3) *Matrix multiplication*: Multiplication of two square n x n matrices can be represented by a tensor of dimensions n² x n² x n². We use n = 7, giving a tensor of dimensions 49 x 49 x 49, and compute a CPD with R = 236.
+
+4) *Swamps*: Rank-15 tensors of dimensions 300 x 300 x 300 with collinear factor vectors. The parameter c = 0.1, 0.5 or 0.9 controls collinearity, with smaller values corresponding to more nearly collinear vectors. These tensors are used to study difficult convergence behavior.
+
+5) *Double bottlenecks*: Rank-15 tensors of dimensions 300 x 300 x 300, in which only the first two columns of each factor matrix are modified to introduce collinearity. We use the same values of c as in the swamp experiments.
+
+For the swamps and double bottlenecks, we consider both noisy and clean tensors. In the noisy cases, 0.01 times a tensor with independent standard normal entries is added to the original tensor. The approximation error is measured against the original noiseless tensor in both cases. The relative error is the Frobenius norm of the residual divided by the Frobenius norm of the original tensor.
+
+#### Results (30 trials per tensor and version)
+
+| Tensor | R | Relative error (v1) | Relative error (v2) | Time (v1, s) | Time (v2, s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Swimmer | 50 | 9.35e-4 | 5.52e-4 | 1.748 | 0.621 |
+| Handwritten digits | 150 | 0.08297 | 0.08224 | 6.189 | 3.292 |
+| Matrix multiplication | 236 | 0.4051 | 0.3929 | 13.943 | 11.974 |
+| Swamp c=0.1 | 15 | 0.04767 | 0.05568 | 1.631 | 0.848 |
+| Swamp c=0.5 | 15 | 0.1052 | 0.1083 | 1.599 | 0.840 |
+| Swamp c=0.9 | 15 | 0.2421 | 0.2278 | 1.692 | 0.748 |
+| Double bottleneck c=0.1 | 15 | 0.2379 | 0.2379 | 1.430 | 0.572 |
+| Double bottleneck c=0.5 | 15 | 0.2883 | 0.2201 | 1.381 | 0.559 |
+| Double bottleneck c=0.9 | 15 | 0.2381 | 0.2142 | 1.365 | 0.590 |
+| Swamp c=0.1 (clean) | 15 | 0.003136 | 0.001683 | 1.523 | 1.175 |
+| Swamp c=0.5 (clean) | 15 | 0.008876 | 0.004396 | 1.757 | 1.055 |
+| Swamp c=0.9 (clean) | 15 | 4.02e-7 | 4.56e-15 | 1.562 | 0.951 |
+| Double bottleneck c=0.1 (clean) | 15 | 0.2365 | 0.2365 | 1.381 | 0.658 |
+| Double bottleneck c=0.5 (clean) | 15 | 0.2189 | 0.2104 | 1.385 | 0.636 |
+| Double bottleneck c=0.9 (clean) | 15 | 0.2501 | 0.2135 | 1.373 | 0.638 |
+
+Tensor Fox 2 is faster in all 15 cases, with speed-ups from 1.16x to 2.82x and a median speed-up of 2.10x across cases. The swimmer tensor shows an improvement in both time and error. In the clean swamp with c = 0.9, the median error decreases from 4.02e-7 to 4.56e-15. On the other hand, the median errors increase for the noisy swamps with c = 0.1 and c = 0.5.
+
+### Higher order tensors
+
+We generate two families of rank-5 tensors whose factor matrices have entries drawn from the standard normal distribution:
+
+- *Variable dimension*: Fourth order tensors of dimensions n x n x n x n, with n = 10, 20, ..., 80.
+- *Variable order*: Tensors of order L = 3, 4, ..., 8, with every mode of dimension 10.
+
+The two families contain distinct fourth order tensors of dimension 10. Each of the 14 tensors is reused for 30 computations per method and version. We compare the direct damped Gauss-Newton approach (dGN, `method='dGN'`) and the tensor train approach (TT-CPD, `method='ttcpd'`).
+
+#### dGN
+
+**Variable dimension (L = 4, R = 5)**
+
+| Dimension | Relative error (v1) | Relative error (v2) | Time (v1, s) | Time (v2, s) |
+| --- | ---: | ---: | ---: | ---: |
+| n=10 | 3.36e-15 | 1.72e-15 | 1.856 | 0.174 |
+| n=20 | 2.16e-15 | 1.94e-15 | 1.745 | 0.269 |
+| n=30 | 1.98e-15 | 1.91e-15 | 1.790 | 0.228 |
+| n=40 | 2.27e-15 | 2.25e-15 | 1.783 | 0.284 |
+| n=50 | 1.92e-15 | 1.92e-15 | 1.915 | 0.409 |
+| n=60 | 2.08e-15 | 2.17e-15 | 2.081 | 0.579 |
+| n=70 | 2.21e-15 | 2.52e-15 | 2.456 | 0.909 |
+| n=80 | 2.40e-15 | 2.26e-15 | 2.734 | 1.428 |
+
+**Variable order (all dimensions equal to 10, R = 5)**
+
+| Order | Relative error (v1) | Relative error (v2) | Time (v1, s) | Time (v2, s) |
+| --- | ---: | ---: | ---: | ---: |
+| L=3 | 2.43e-15 | 1.43e-15 | 1.092 | 0.120 |
+| L=4 | 8.22e-15 | 1.67e-15 | 1.895 | 0.155 |
+| L=5 | 5.08e-7 | 2.39e-15 | 1.082 | 0.248 |
+| L=6 | 4.78e-7 | 3.76e-15 | 1.200 | 0.513 |
+| L=7 | 9.84e-7 | 4.95e-15 | 2.684 | 2.090 |
+| L=8 | 4.53e-2 | 1.34e-14 | 16.748 | 17.152 |
+
+The median time decreases in 13 of the 14 cases. For the fourth order tensors, the median errors remain of order 1e-15 in both versions, while the speed-ups range from 1.91x to 10.65x. For L = 8, the median error decreases from 4.53e-2 to 1.34e-14 with a small increase in running time.
+
+#### TT-CPD
+
+**Variable dimension (L = 4, R = 5)**
+
+| Dimension | Relative error (v1) | Relative error (v2) | Time (v1, s) | Time (v2, s) |
+| --- | ---: | ---: | ---: | ---: |
+| n=10 | 1.38e-8 | 2.10e-7 | 2.141 | 0.163 |
+| n=20 | 5.11e-9 | 2.22e-8 | 2.145 | 0.121 |
+| n=30 | 1.17e-9 | 2.77e-8 | 2.156 | 0.154 |
+| n=40 | 7.52e-10 | 2.04e-7 | 2.238 | 0.204 |
+| n=50 | 1.67e-10 | 9.03e-8 | 2.276 | 0.305 |
+| n=60 | 2.75e-10 | 5.69e-10 | 2.414 | 0.498 |
+| n=70 | 7.37e-12 | 3.19e-7 | 2.816 | 0.765 |
+| n=80 | 8.46e-12 | 1.79e-8 | 3.251 | 1.234 |
+
+**Variable order (all dimensions equal to 10, R = 5)**
+
+| Order | Relative error (v1) | Relative error (v2) | Time (v1, s) | Time (v2, s) |
+| --- | ---: | ---: | ---: | ---: |
+| L=3 | 4.55e-15 | 2.11e-15 | 1.126 | 0.130 |
+| L=4 | 2.46e-9 | 6.75e-7 | 2.146 | 0.231 |
+| L=5 | 8.15e-10 | 2.00e-7 | 3.182 | 0.179 |
+| L=6 | 7.95e-9 | 3.51e-7 | 4.256 | 0.294 |
+| L=7 | 2.31e-8 | 4.21e-7 | 6.499 | 1.653 |
+| L=8 | 1.35e-8 | 6.63e-7 | 21.735 | 16.995 |
+
+The speed-ups range from 1.28x to 17.75x. Although the median error increases in 13 cases, it remains below 1e-6 in all cases. These running times are not comparisons at equal achieved accuracy.
+
+#### Speed-up across benchmark families
+
+The bars below represent the median of the individual speed-ups within each family (median time of v1 divided by median time of v2 for each tensor).
+
+```text
+Third order                 ██████                                2.10x
+dGN, variable dimension     ████████████████                      5.48x
+dGN, variable order         ██████████                            3.35x
+TT-CPD, variable dimension  ████████████████████████████          9.22x
+TT-CPD, variable order      ███████████████████████████           8.98x
+```
+
+Overall, the median running time decreases in 42 of the 43 configurations.
+
+#### Accuracy and convergence
+
+The following table counts the number of higher order benchmark trials whose relative errors exceed the indicated thresholds. There are 420 trials per method and version.
+
+| Method | Trials per version | e > 1e-5 (v1) | e > 1e-5 (v2) | e > 1e-3 (v1) | e > 1e-3 (v2) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| dGN | 420 | 39 | 11 | 36 | 10 |
+| TT-CPD | 420 | 9 | 0 | 2 | 0 |
+
+For dGN, the percentage of trials reaching a relative error of 1e-12 or less increases from 70.7% to 97.4%. For TT-CPD, it remains close to 7% in both versions. Nevertheless, none of the 420 TT-CPD trials with Tensor Fox 2 has a relative error above 1e-5. The results illustrate the trade-off between running time and accuracy of the two approaches.
+
+For the third order tensors, 59.6% of the trials with Tensor Fox 2 reach the median relative error of Tensor Fox 1 within its median running time, using the corresponding reference values for each tensor. For Tensor Fox 1 itself, this percentage is 20.0%.
+
+### Numba and warm-up
+
+Tensor Fox relies on [Numba](https://numba.pydata.org/) for just-in-time (JIT) compilation. The first call to a compiled routine with a new signature can take considerably longer due to compilation. Changing the tensor order, data type, array layout, initialization method or inner algorithm may trigger additional compilations. Performance measurements should therefore be made after the relevant compilations have taken place.
+
+Tensor Fox 2.0.0 introduces the function `warmup`, which compiles the CPD routines using small tensors before the actual computations. It accepts an integer or a nonempty list of integers from 3 to 12, corresponding to the tensor orders to be used. It exercises dense, sparse and out-of-core computations, as well as different solver and initialization options.
+
+```python
+import TensorFox as tfx
+
+tfx.warmup(3)          # Prepare the routines for third order tensors.
+# tfx.warmup([3, 4, 6])  # Prepare the routines for several tensor orders.
+```
+
+The warm-up itself can take time and should be performed before timing the CPD computations. It covers many common execution paths, but a later call with a different signature may still require compilation.
 
 ## :fox_face: Structure of Tensor Fox
 
-In this section we summarize all the features Tensor Fox has to offer. As already mentioned, computing the CPD is the main goal of Tensor Fox, but in order to accomplish this goal several 'sub-goals' had to be overcome first. Many of these sub-goals ended up being important routines of multilinear algebra. Besides that, during the development of this project several convenience routines were added, such as statistics analysis of tensors, rank estimation, automated plotting with CPD information, and many more. Below we present the modules of Tensor Fox and gives a brief description of their main functions.
+Tensor Fox is not only a CPD solver, but also a library for tensor computations and multilinear algebra. Many of the routines developed for the CPD can be used independently in other tensor problems. These include tensor decompositions, multilinear products, operations on dense and sparse tensors, out-of-core computations, and tools for numerical analysis and tensor learning. Below we present the modules of Tensor Fox and a selection of their main functions, including some auxiliary routines that may be useful for research.
 
 |**TensorFox**|  |
 |---|---|
-| cpd| computes the CPD of a tensor **T** with rank *R*. |
-| rank| estimates the rank of a tensor.|
-| stats| given a tensor **T** and a rank *R*, this function computes some statistics regarding the CPD computation. |
-| foxit| does the same job as the *cpd* function but at the end it prints and plots relevant information. |
-   
+| cpd | computes an approximate CPD of a dense or sparse tensor **T** with prescribed rank *R*, using dGN, ALS or TT-CPD. Sparse tensors can also be supplied as memory-mapped arrays or files on disk. |
+| find_rank | estimates the CP rank of a tensor by computing CPDs with increasing ranks and examining the relative errors. |
+| find_mlsvd | selects the number of singular components for the MLSVD by testing successive values and returns the associated decomposition. |
+| stats | computes statistics for several CPDs of **T** with rank *R* and random starting points. |
+| foxit | computes a CPD and prints and plots relevant information about the computation. |
+| cpdtt | computes the tensor train cores of **T** with prescribed internal rank *R*, in the format used by TT-CPD. |
+| warmup | compiles the CPD routines for one or several tensor orders (from 3 to 12) using small tensors. |
+
 |**Auxiliar**|  |
 |---|---|
-| tens2matlab| given a tensor, this function saves the tensor in Matlab format file. |
-| gen_rand_tensor| this function generates a random tensor with standard Gaussian distribution. |
-| gen_rand_sparse_tensor| this function generates a sparse random tensor with standard Gaussian distribution. |
-   
-| **Compression**|  |
+| tens2matlab | saves a tensor in a MATLAB file. |
+| gen_rand_tensor | generates a random tensor from factor matrices with standard Gaussian entries, with optional additive noise. |
+| gen_rand_sparse_tensor | generates a sparse random tensor from sparse factor matrices with standard Gaussian nonzero entries. |
+| sparse2txt | saves a sparse tensor in coordinate-value text format. |
+| make_options | constructs the complete set of CPD options from the parameters provided by the user. |
+| sort_dims | reorders tensor modes by decreasing dimension and returns the corresponding ordering. |
+| unsort_dims | restores CPD factors to the original mode ordering. |
+| sparse_tensor_info | displays information about the sparse tensor and its storage. |
+| memory_usage | returns the current resident memory usage of the process in GiB. |
+| tt_error | computes the error between a tensor and its tensor train approximation. |
+| sparse_norm_out_of_core | computes the Frobenius norm of a disk-backed sparse tensor in blocks. |
+| sparse_residual_out_of_core | computes the relative CPD error restricted to the supplied sparse coordinates, in blocks. |
+
+|**Compression**|  |
 |---|---|
-| mlsvd| computes the MLSVD of a tensor. |
-| test_truncation| this function test one or several possible truncations for the MLSVD of **T**, showing the  error of the truncations. |
-   
-| **Conversion**|  |
+| mlsvd | computes a truncated MLSVD of a tensor, with dense and sparse compression approaches. |
+| mlsvd_out_of_core | computes a truncated MLSVD of a sparse tensor without explicit unfoldings, including tensors stored on disk. |
+| test_truncation | tests prescribed MLSVD truncations and returns their approximation errors. |
+| randomized_svd | computes a truncated singular value decomposition using a randomized algorithm. |
+| qr_basis | computes the orthonormal factor of an economic QR factorization without explicitly constructing the triangular factor. |
+| randomized_gram_eigh | approximates the leading eigenpairs of the implicit active Gram matrix of a sparse unfolding. |
+| memory_rank_heuristic | estimates the size of the MLSVD core and determines fallback compression dimensions according to available RAM. |
+
+|**Conversion**|  |
 |---|---|
-| cpd2tens| converts the factor matrices to the corresponding tensor in coordinate format. |
-| cpd2sparsetens| same as cpd2tens but for sparse tensors. |
-| sparse2dense| given the variables defining a sparse tensor, this function computes its dense representation. |
-| dense2sparse| given a dense tensor, this function generates its sparse representation. |
-| unfold| given a tensor and a mode, this function computes the unfolding of the tensor with respect of that mode. |
-| sparse_unfold| given a sparse tensor and a mode, this function computes the sparse unfolding of the tensor with respect of that mode. |
-| foldback| given a matrix representing a unfolding of some mode and the dimensions of the original tensor, this function retrieves the original tensor from its unfolding. |
-| normalize| normalize the columns of the factors to have unit column norm and introduce a central tensor with the scaling factors. |
-| denormalize| given the normalized factors together with a central tensor, this function retrives the non-normalized factors. |
-| equalize| make the vectors of each mode to have the same norm. |
-| change_sign| after the CPD is computed it may be interesting that each vector of a rank one term is as positive as possible, in the sense that its mean is positive. If two vectors in the same rank one term have negative mean, then we can multiply both by -1 without changing the tensor. |
-   
-| **Critical**| |
+| cpd2tens | converts the factor matrices of a CPD to the corresponding dense tensor. |
+| cpd2sparsetens | evaluates a CPD at a prescribed set of tensor coordinates. |
+| cpd2unfold1 | computes the first unfolding of the tensor represented by a CPD. |
+| x2cpd | converts the vectorized representation of a CPD into its factor matrices. |
+| sparse2dense | converts a sparse tensor to its dense representation. |
+| dense2sparse | converts a dense tensor to its sparse representation. |
+| unfold | computes a mode unfolding of a dense tensor. |
+| unfold_C | computes a mode unfolding using the C-order convention. |
+| sparse_unfold | computes a sparse mode unfolding of a tensor. |
+| foldback | reconstructs a tensor from an unfolding, its mode and the original dimensions. |
+| normalize | normalizes the columns of the factor matrices and collects their scaling factors in a diagonal tensor. |
+| denormalize | absorbs the scaling factors into the normalized factor matrices. |
+| equalize | equalizes the norms of the factor vectors within each rank-one term. |
+| change_sign | changes the signs of factor vectors to favor positive means without changing the represented tensor. |
+| cpd_error | computes the Frobenius norm of the CPD residual from the first unfolding in blocks, without forming the complete approximation. |
+| dense_cpd_error | computes the Frobenius norm of a dense tensor residual without copying contiguous input tensors. |
+| load_sparse_files | opens separate sparse values and coordinate files, using memory maps for disk-backed data. |
+| load_sparse_coordinate_data | converts coordinate-value arrays or files to the standard sparse format, with support for zero-based and one-based coordinates. |
+| sample_sparse_tensor | samples approximately equally spaced entries from a sparse text or GZIP file and saves the sample in text and NumPy formats. |
+
+|**Critical**|  |
 |---|---|
-|   | this module responsible for the most costly parts of Tensor Fox (basically it is a module with a bunch of loops) |
+|  | contains the performance-critical numerical routines, including Numba-compiled kernels for tensor contractions, residuals, unfoldings and the dGN algorithm, as well as the sparse fiber grouping, external sorting and implicit Gram matrix products used in compression. |
 
-| **Display**|  |
+|**Display**|  |
 |---|---|
-| infotens| display several informations about a given tensor. |
-| rank1_plot| this function generates an image with the frontal sections of all rank one terms (in coordinates) of some CPD. |
-| rank_progress| plots the partial sums of rank one terms corresponding to the k-th slice of the CPD. The last image should match the original CPD. |
-| test_tensors| a function made specifically to test different models against different tensors. It is very useful when one is facing difficult tensors and needs to tune the parameters accordingly. |
-   
-| **GaussNewton**|   |
+| showtens | displays a third order tensor by its frontal slices. |
+| infotens | displays information about a tensor, including rank estimation. |
+| rank1_plot | generates images of the frontal slices of rank-one terms of a CPD. |
+| rank_progress | plots partial sums of the rank-one terms of a CPD for a selected slice. |
+| test_tensors | tests different CPD configurations against a collection of tensors. |
+| show_options | displays the options used in a CPD computation. |
+
+|**GaussNewton**|  |
 |---|---|
-| dGN| [damped Gauss-Newton](https://en.wikipedia.org/wiki/Gauss%E2%80%93Newton_algorithm) function adapted for the tensor problem.. |
-| cg| [conjugate gradient](https://en.wikipedia.org/wiki/Conjugate_gradient_method) function adapted for the tensor problem. |
-| regularization| computes the [Tikhonov matrix](https://en.wikipedia.org/wiki/Tikhonov_regularization) for the inner algorithm. |
-| precond| computes the [preconditioner matrix](https://en.wikipedia.org/wiki/Preconditioner) for the inner algorithm. |
-   
-| **Initialization**|  |
+| dGN | computes a rank-*R* approximation using the damped Gauss-Newton algorithm. |
+| cg | implements the conjugate gradient algorithm specialized to the CPD problem. |
+| compute_grad | computes the gradient of the CPD least-squares objective. |
+| gramians | computes Gram matrices of the factors and their Hadamard products. |
+| matvec | computes the product of the Gauss-Newton matrix with a vector. |
+| hessian | constructs the approximate Hessian matrix of the error function. |
+| regularization | computes the diagonal Tikhonov regularization matrix for the inner algorithm. |
+| precond | computes the diagonal preconditioner for the conjugate gradient algorithm. |
+
+|**Alternating_Least_Squares**|  |
 |---|---|
-| starting_point| main function to generates the starting point. There are four possible methods of initialization, 'random', 'smart_random', 'smart', or you can provide your own starting point as a list of the factor matrices. |
-   
-| **MultilinearAlgebra**| |
+| als | computes a rank-*R* approximation using alternating least squares. |
+| als_iteration | performs one ALS iteration using partial contractions of two groups of tensor modes. |
+
+|**Initialization**|  |
 |---|---|
-| multilin_mult| performs the multilinear multiplication. |
-| sparse_multilin_mult| performs the sparse multilinear multiplication. |
-| multirank_approx| given a tensor **T** and a prescribed multirank (R1, ..., Rm), this function tries to find the (almost) best approximation of **T** with multirank (R1, ..., Rm). |
-| kronecker| computes the [Kronecker product](https://en.wikipedia.org/wiki/Kronecker_product) between two matrices. |
-| khatri_rao| computes the [Khatri-Rao product](https://en.wikipedia.org/wiki/Kronecker_product#Khatri%E2%80%93Rao_product) between two matrices. |
-| hadamard| computes the [Hadamar product](https://en.wikipedia.org/wiki/Hadamard_product_(matrices)) between two matrices. |
-| cond| computes the geometric condition number of the factor matrices of some CPD. |
-| rank1_terms_list| computes each rank 1 term, as a multidimensional array, of the CPD. |
-| forward_error| let T = T_1 + T_2 + ... + T_R be the decomposition of **T** as sum of rank-1 terms and let T_approx = T_approx_1 + T_approx_2 + ... + T_approx_R be the decomposition of T_approx as sum of R terms. Supposedly T_approx were obtained after the cpd function. The ordering of the rank-1 terms of T_approx can be permuted freely without changing the tensor. While |cpd2tens(T) - cpd2tens(T_approx)| is the backward error of the CPD computation problem, we have that min_s sqrt( |T_1 - T_approx_s(1)|^2 + ... + |T_R - T_approx_s(R)|^2 ) is the forward error of the problem, where s is an element of the permutation group S_R. |
+| starting_point | generates the starting point for the CPD iterations. The choices are `random`, `smart_random`, `smart` or user-supplied factor matrices. |
+| smart_random | selects an initialization from random candidates constructed using the MLSVD core. |
+| smart | constructs an initialization using the entries of the MLSVD core with largest absolute values. |
+| argsort_abs | computes a stable descending ordering of array entries by absolute value, with a memory-efficient approach for large arrays. |
 
-## :fox_face: About Sparse Dot MKL  
+|**MultilinearAlgebra**|  |
+|---|---|
+| multilin_mult | performs multilinear multiplication of a dense tensor by a list of matrices. |
+| multilin_mult_cpd | performs multilinear multiplication directly on the factor matrices of a CPD. |
+| sparse_multilin_mult | performs multilinear multiplication of a sparse tensor. |
+| sparse_multilin_mult_out_of_core | performs multilinear multiplication of a disk-backed sparse tensor, constructing the dense core in blocks. |
+| multirank_approx | computes an approximation of **T** with prescribed multilinear rank (R1, ..., RL) by truncating its MLSVD. |
+| kronecker | computes the Kronecker product of two matrices. |
+| khatri_rao | computes the Khatri-Rao product of two matrices. |
+| khatri_rao_factors | computes the Khatri-Rao product of a list of factor matrices. |
+| hadamard | computes the Hadamard product of square matrices. |
+| hadamard_rect | computes the Hadamard product of rectangular matrices. |
+| sparse_dot | computes the Gram matrix of a sparse matrix in CSR format. |
+| compute_error | computes the relative error of an MLSVD approximation. |
+| sparse_cpd_error | computes the full relative CPD error of a sparse tensor, including its zero entries, using the factor Gram matrices. |
+| cond | computes the geometric condition number of a CPD. This operation may require a considerable amount of memory. |
+| rank1_terms_list | computes the individual rank-one terms of a CPD as multidimensional arrays. |
+| forward_error | estimates the forward error between two CPDs by matching their rank-one terms under permutations. |
 
-[Sparse Dot MKL](https://github.com/flatironinstitute/sparse_dot) is a wrapper for the sparse matrix multiplication in the intel MKL library. This package is used by Tensor Fox when computing the SVD of large sparse matrices. In the case this package is not installed properly, Scipy routines will be used instead.
-
-### Sparse Dot MKL requirements
-
-This package requires the MKL runtime linking library `libmkl_rt.so` (or `libmkl_rt.dylib` for OSX, or `mkl_rt.dll` for WIN). If the MKL library cannot be loaded an `ImportError` will be raised when the package is first imported. MKL is distributed with the full version of conda, and can be installed into Miniconda with `conda install -c intel mkl`. Alternatively, you may need to add the path to MKL shared objects to `LD_LIBRARY_PATH` (e.g. `export LD_LIBRARY_PATH=/opt/intel/mkl/lib/intel64:$LD_LIBRARY_PATH`). There are some known bugs in MKL v2019 which may cause intermittent segfaults. Updating to MKL v2020 is highly recommended if you encounter any problems.
-
-### Sparse Dot MKL environment variable
-
-It is possible to experience failure in the computations due to the environment variable MKL_INTERFACE_LAYER being differente than ILP64. In some machines this warning can be triggered even when this variable is correct (check this with *os.getenv("MKL_INTERFACE_LAYER")*). If this happens, a workaround is to change the line 
-
-    int_max = np.iinfo(MKL.MKL_INT_NUMPY).max
-    
-to
-   
-    int_max = np.iinfo(np.int64).max
-    
-in `sparse_dot_mkl._mkl_interface._check_scipy_index_typing`. If this is too complicated, set *mkl_dot* to *False* (see [this tutorial](https://github.com/felipebottega/Tensor-Fox/blob/master/tutorial/11-sparse_tensors.ipynb) for more about this option). In this case Tensor Fox will detect this and use only Scipy routines for sparse matrices.
-
+|**TensorLearning**|  |
+|---|---|
+| normalization | normalizes a dataset. |
+| pca | performs principal component analysis of a dataset. |
+| prepare_data | prepares input data for the CPD-based learning model. |
+| init_W | generates initial factor matrices for the CPD-based model. |
+| cpd_train | trains a CPD-based classification model by gradient descent. |
+| cpd_test | evaluates a trained CPD-based classification model on test data. |
+| cpd_predictions | computes predictions for new inputs using a trained CPD-based model. |
+| simplify_model | reduces the rank of the tensors representing the weights of a trained model. |
+| data2tens | organizes labeled samples into a third order tensor, with samples grouped by class. |
+| mlsvd_train | constructs a classification model based on the MLSVD of the training tensor. |
+| mlsvd_test | evaluates a trained MLSVD-based classification model on test data. |
+| mlsvd_predictions | computes predictions for new inputs using a trained MLSVD-based model. |
 
 ## :fox_face: Author
 

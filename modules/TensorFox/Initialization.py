@@ -10,14 +10,17 @@ from numpy import dot, empty, zeros, ones, int64, arange, sqrt, inf, argmax, arr
 from numpy.linalg import norm
 from numpy.random import randn, randint
 import sys
-from numba import njit
+import time
+from numba import njit, get_num_threads
 
 # Tensor Fox modules
+import TensorFox.Critical as crt
+import TensorFox.Auxiliar as aux
 import TensorFox.Conversion as cnv
 import TensorFox.MultilinearAlgebra as mlinalg
 
 
-def starting_point(T, Tsize, S, U, R, ordering, options):
+def starting_point(T, Tsize, S, U, R, ordering, options, out_of_core=False):
     """
     This function generates a starting point to begin the iterations. There are four options:
         1) list: the user may give a list with the factor matrices to be used as starting point.
@@ -41,7 +44,9 @@ def starting_point(T, Tsize, S, U, R, ordering, options):
        Since the cpd may change the index ordering, this list may be necessary if the user gives an initialization,
        which will be based on the original ordering.
     options: class
-    
+    out_of_core: bool
+        Use the compressed-core identity for the initial error instead of accessing sparse data.
+
     Outputs
     -------
     init_factors: list of float 2D arrays
@@ -52,14 +57,21 @@ def starting_point(T, Tsize, S, U, R, ordering, options):
     c = options.factors_norm
     symm = options.symm
     display = options.display
+    profile = options.profile
     dims = S.shape
     L = len(dims)
 
+    if profile:
+        start = time.time()
     if type(initialization) == list:
-        init_factors = [dot(U[l].T, initialization[ordering[l]]) for l in range(L)]
+        if U is None:
+            init_factors = [initialization[ordering[l]].copy() for l in range(L)]
+        else:
+            init_factors = [dot(U[l].T, initialization[ordering[l]]) for l in range(L)]
 
     elif initialization == 'random':
-        init_factors = [randn(dims[l], R) for l in range(L)]
+        scale = (np.linalg.norm(S)**2 / (R * np.prod(dims)))**(1/(2*L))
+        init_factors = [scale * randn(dims[l], R) for l in range(L)]
 
     elif initialization == 'smart_random':
         init_factors = smart_random(S, dims, R)
@@ -81,14 +93,24 @@ def starting_point(T, Tsize, S, U, R, ordering, options):
 
         # Apply additional transformations if requested.
         init_factors = cnv.transform(init_factors, symm, c)
+    if profile:
+        end = time.time()
+        print(f"CPD initialization: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
     if display > 2 or display < -1:
-        S_init = cnv.cpd2tens(init_factors)
-        if type(T) == list:
-            rel_error = mlinalg.compute_error(T, Tsize, S_init, U, dims)
+        if profile:
+            start = time.time()
+        if U is None:
+            rel_error = cnv.dense_cpd_error(T, init_factors)/Tsize
         else:
-            S1_init = cnv.unfold(S_init, 1)
-            rel_error = mlinalg.compute_error(T, Tsize, S1_init, U, dims)
+            S_init = cnv.cpd2tens(init_factors)
+            if out_of_core or type(T) == list:
+                rel_error = np.sqrt(max(0.0, Tsize**2 - np.linalg.norm(S)**2 + np.linalg.norm(S - S_init)**2))/Tsize
+            else:
+                rel_error = mlinalg.compute_error(T, Tsize, S_init, U, dims, use_multilin_mult=True)
+        if profile:
+            end = time.time()
+            print(f"CPD initial error: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
         return init_factors, rel_error
 
     return init_factors
@@ -117,25 +139,31 @@ def smart_random(S, dims, R):
     # Initialize auxiliary values and arrays.
     dims = array(dims)
     samples = 1 + int(sqrt(mlinalg.multiply_dims(dims)))
-    best_error = inf
-    S1 = cnv.unfold(S, 1)
-    Ssize = norm(S)
+    best_score = -inf
 
-    # Start search for a good initial point.
+    # Generate and evaluate random candidates.
     for sample in range(samples):
-        init_factors = smart_sample(S, dims, R)
-        # Compute error.
-        S1_init = empty(S1.shape)
-        S1_init = cnv.cpd2unfold1(S1_init, init_factors)
-        rel_error = norm(S1 - S1_init) / Ssize
-        if rel_error < best_error:
-            best_error = rel_error
+        init_factors, indices = smart_sample(S, dims, R, return_indices=True)
+
+        # Count the occurrences of each sampled entry.
+        counts = {}
+        for idx in indices:
+            counts[idx] = counts.get(idx, 0) + 1
+
+        # Compute the reduction in the squared approximation error
+        # without reconstructing the tensor.
+        score = sum(m * (2 - m) * S[idx]**2
+                    for idx, m in counts.items())
+
+        # Keep the candidate with the smallest approximation error.
+        if score > best_score:
+            best_score = score
             best_factors = init_factors.copy()
 
     return best_factors
 
 
-def smart_sample(S, dims, R):
+def smart_sample(S, dims, R, return_indices=False):
     """
     We consider a distribution that gives more probability to smaller coordinates. This is because these are associated 
     with more energy. As example, let S be a third order tensor of dimensions R1, R2, R3. First the program takes a
@@ -149,6 +177,8 @@ def smart_sample(S, dims, R):
     S: float array
     dims: list or tuple
     R: int
+    return_indices: bool
+        If True, also return the indices of the sampled entries of S.
     
     Ouputs
     ------
@@ -168,32 +198,20 @@ def smart_sample(S, dims, R):
     C = [randint(high[l], size=R) for l in range(L)]
     
     # Update arrays based on the choices made.
+    indices = []
     for r in range(R):
-        init_factors, idx = assign_values(init_factors, dims, C, arr, r)
-        init_factors[0][idx[0], r] = S[tuple(idx)]
+        init_factors, idx = crt.assign_values(init_factors, dims, C, arr, r)
+        idx = tuple(idx)
+        init_factors[0][idx[0], r] = S[idx]
+
+        # Store the sampled entry for error evaluation.
+        indices.append(idx)
+
+    # Return the sampled indices if requested.
+    if return_indices:
+        return init_factors, indices
 
     return init_factors
-
-
-@njit(nogil=True)
-def assign_values(init_factors, dims, C, arr, r):
-    """
-    For each r = 1...R, this function constructs l-th one rank term in the CPD of the initialization tensor. For a third
-    order tensor the rank one terms are of the form S[i,j,k]*e_i ⊗ e_j ⊗ e_k for some i,j,k choose through the random
-    distribution described earlier.
-    """
-    
-    L = len(dims)  
-    idx = []
-        
-    for l in range(L):
-        for i in range(dims[l]):
-            if (np.sum(arr[l][0: i]) <= C[l][r]) and (C[l][r] < np.sum(arr[l][0: i + 1])):
-                init_factors[l][i, r] = 1
-                idx.append(i)
-                break        
-
-    return init_factors, idx
 
 
 def smart(S, dims, R):
@@ -217,16 +235,12 @@ def smart(S, dims, R):
     """
 
     L = len(dims)
-    S_cp = np.abs(S).copy()
-    idx = []
     modes = zeros(R, dtype=int64)
 
     # Put entries of S in decreasing order on the energy.
-    for i in range(S.size):
-        idx.append(unravel_index(argmax(S_cp), S_cp.shape))
-        S_cp[idx[i]] = -inf
+    idx = argsort_abs(S)
 
-    final_idx = idx[:R].copy()
+    final_idx = unravel_indexes(idx[:R], S.shape)
     idx = idx[R:]
 
     # Initialize the factors.
@@ -244,7 +258,7 @@ def smart(S, dims, R):
             break
 
         # There are 'count' rank 1 terms to be included.
-        final_idx = final_idx + idx[:count - previous_count]
+        final_idx = final_idx + unravel_indexes(idx[:count - previous_count], S.shape)
         idx = idx[count - previous_count:]
         previous_count = count  
      
@@ -274,6 +288,49 @@ def smart(S, dims, R):
                     init_factors[l][x[l], r] = 1                 
     
     return init_factors
+
+
+def argsort_abs(S, method='radix', workers=None, small_threshold=10**7):
+    """
+    Return stable descending absolute-value argsort, in C-index order.
+    For large native float64 arrays, allocate only the output index array and
+    small workspaces. Use uint32 when possible, otherwise uint64. S is not
+    modified, flattened into a copy, or written to disk.
+    """
+
+    if not isinstance(S, np.ndarray) or S.dtype != np.dtype(np.float64):
+        raise TypeError('Expected a native float64 NumPy array.')
+    if method not in ('radix', 'intro'):
+        raise ValueError('Expected method radix or intro.')
+    if workers is None:
+        workers = get_num_threads()
+    if not 1 <= workers <= get_num_threads():
+        raise ValueError('Invalid number of workers.')
+    
+    N = S.size
+
+    if N == 0 or N < small_threshold or S.ndim == 0:
+        v = np.abs(S.ravel())
+        np.negative(v, out=v)
+        return np.argsort(v, kind='stable')
+    
+    dtype = np.uint32 if N <= 2**32 else np.uint64
+    idx = np.empty(N, dtype=dtype)
+    bits = S.view(np.uint64)
+    edges = crt._first_pass(bits, idx)
+    sizes = np.diff(edges)
+    jobs = np.flatnonzero(sizes > 1)
+    jobs = jobs[np.argsort(sizes[jobs])[::-1]]
+    crt._sort_buckets(bits, idx, edges, jobs, int(method == 'radix'), workers)
+
+    return idx
+
+
+def unravel_indexes(idx, shape):
+    """
+    Convert linear indexes into a list of multidimensional indexes.
+    """
+    return list(zip(*np.unravel_index(idx, shape)))
 
 
 def join_rank1(idx):

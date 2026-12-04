@@ -8,17 +8,37 @@
 # Python modules
 import sys
 import time
-from numpy import diag, dot, argsort, array, size, inf, moveaxis, arange, ndarray, unique, prod, uint64
+import os
+import psutil
+from copy import deepcopy
+import numpy as np
+from math import prod as integer_product
+from numpy import diag, dot, argsort, array, size, inf, moveaxis, arange, ndarray, unique, prod, uint64, log10
 from numpy.linalg import norm, pinv
 from numpy.random import randn, randint
 import scipy.io
 from sklearn.utils.extmath import randomized_svd as rand_svd
 from itertools import product
+from contextlib import ExitStack
+
+# Default number of nonzero entries processed per block in out-of-core routines.
+# Balances memory consumption against the overhead of reading and processing small blocks.
+OUT_OF_CORE_CHUNK_SIZE = 1000000
 
 # Tensor Fox modules
 import TensorFox.Critical as crt
+import TensorFox.Compression as cmpr
 import TensorFox.MultilinearAlgebra as mlinalg
 import TensorFox.TensorFox as tfx
+
+warmed_orders = set()
+
+
+def memory_usage():
+    """
+    Return the current resident memory usage of the process in GiB.
+    """
+    return psutil.Process().memory_info().rss / 2**30
 
 
 def consistency(R, dims, options):
@@ -31,12 +51,6 @@ def consistency(R, dims, options):
     # Check if order is not higher than 12.
     if L > 12:
         sys.exit('Tensor Fox does not work with tensors of order higher than 12.')
-
-    # If some dimension is equal to 1, the user may just use classical SVD with numpy.
-    # We won't address this situation here.
-    for l in range(L):
-        if dims[l] == 1:
-            sys.exit('At least one dimension is equal to 1. This situation not supported by Tensor Fox.')
         
     # Consistency of rank value.
     if (type(R) != int) or (R < 1):
@@ -49,16 +63,6 @@ def consistency(R, dims, options):
             msg = 'Rank must satisfy 1 <= rank <= min(m*n, m*p, n*p) = ' + str(min(m*n, m*p, n*p)) + '.'
             sys.exit(msg)
 
-    if L > 3 and R == 1:
-        msg = 'Rank must be greater than 1 for tensor with order greater than 3.'
-        sys.exit(msg)
-
-    if L > 3 and R > min(dims) and options.method == 'ttcpd':
-        print("-> The CPD should not be computed with the Tensor Train method when the order is higher than 3 and the rank is greater than any dimension of the tensor.\n"
-              "The computations can be slower and the program may not converge to a good solution.\n"
-              "We recommend to use the parameter method='dGN' (within the class of options, see the cpd docstring).", 
-              file=sys.stderr)
-
     if options.symm:
         for i in range(L):
             for j in range(L):
@@ -69,11 +73,30 @@ def consistency(R, dims, options):
     if options.method != 'dGN' and options.method != 'als' and options.method != 'ttcpd':
         msg = "Wrong method name. Must be 'dGN', 'als' or 'ttcpd'."
         sys.exit(msg)
-        
-    if options.display > 2:
-        print('-> With display > 2 Tensor Fox will compute the error of the MLSVD. For large tensors this routine is very clostly.', file=sys.stderr)
-        
-    time.sleep(1)
+
+    if L not in warmed_orders:
+        print('-> Tensor Fox uses Numba JIT compilation. Execution times may include compilation overhead. For benchmarking, run TensorFox.warmup(L) beforehand.', file=sys.stderr)
+        warmed_orders.add(L)
+
+    if L > 3 and R > min(dims) and options.method == 'ttcpd':
+        print("-> The CPD should not be computed with the Tensor Train method when the order is higher than 3 and the rank is greater than any dimension of the tensor.\n"
+              "The computations can be slower and the program may not converge to a good solution.\n"
+              "In this case it is recommended to use the parameter method='dGN' (within the class of options, see the cpd docstring).", 
+              file=sys.stderr)
+
+    if options.display > 2 or options.display < -1:
+        print('-> With display > 2 or display < -1 Tensor Fox will compute costly functions for diagnostic purposes.', file=sys.stderr)
+
+    if options.tol_mlsvd != -1 and options.svd_n_components is None:
+        k = [min(int(d), max(1, int(max(L, log10(int(d)**2 * L)) * min(R, int(d)) / 2))) for d in dims]
+        fallback_ranks, required_memory_gib = cmpr.memory_rank_heuristic(dims, R)
+        if len(fallback_ranks) != 0:
+            print(f"-> Using singular components {fallback_ranks} to fit the available memory. The original MLSVD rank heuristic {k} would require {required_memory_gib} GiB.", file=sys.stderr)
+
+    if options.method == 'dGN' and R * sum(dims) <= 100 and options.display != 0:
+        print("-> Small CPD detected (R * sum(dims) <= 100). All convergence tolerances (tol, tol_step, tol_improv, tol_grad) have been set to zero.", file=sys.stderr)
+            
+    time.sleep(0.001)
         
     return
 
@@ -93,16 +116,25 @@ def tens2matlab(T, filename):
 def sort_dims(T):
     """
     Change the axis of T in decreasing order. This can speed up the mlsvd function.
+    For memory-mapped sparse arrays, only the dimensions are reordered, the MLSVD uses
+    the returned ordering to read the coordinate columns in blocks without copying idxs.
     """
     
     # Sparse tensor.
     if type(T) == list:
         data, idxs, dims = T
-        idxs = array(idxs, dtype=uint64)
+        out_of_core = isinstance(data, np.memmap) or isinstance(idxs, np.memmap)
+
+        if not out_of_core:
+            idxs = array(idxs, dtype=uint64)
+
         dims = array(dims)
         ordering = argsort(-dims)
         dims = tuple(dims[ordering])
-        idxs = idxs[:, ordering]
+
+        if not out_of_core:
+            idxs = idxs[:, ordering]
+
         T_sorted = [data, idxs, dims]
     
     # Dense tensor.
@@ -114,6 +146,129 @@ def sort_dims(T):
 
     return T_sorted, ordering
         
+
+def sparse_tensor_info(T):
+    """
+    Display basic information about a sparse tensor and whether its storage is memory mapped.
+
+    Inputs
+    ------
+    T: list
+        Sparse tensor in the form [data, idxs, dims].
+    """
+
+    data, idxs, dims = T
+    disk = isinstance(data, np.memmap) or isinstance(idxs, np.memmap)
+    total = integer_product(int(d) for d in dims)
+    sparsity = 100 * (1 - len(data) / total)
+    print('Sparse tensor detected (' + ('out-of-core / memory-mapped' if disk else 'in-memory') + ')')
+    print('    Order =', len(dims))
+    print('    Dimensions =', tuple(map(int, dims)))
+    print('    nnz =', len(data))
+    print('    Sparsity level =', round(sparsity, 12), '%')
+    print('    data dtype =', np.asarray(data).dtype, '| idxs dtype =', np.asarray(idxs).dtype)
+    bytes_data = data.nbytes if hasattr(data, 'nbytes') else np.asarray(data).nbytes
+    bytes_idxs = idxs.nbytes if hasattr(idxs, 'nbytes') else np.asarray(idxs).nbytes
+    print('    Sparse arrays size = {:.3f} GiB'.format((bytes_data + bytes_idxs) / 1024**3))
+
+    return
+
+
+def sparse_norm_out_of_core(data, idxs, dims):
+    """
+    Compute the Frobenius norm of a sparse tensor stored on disk by processing its nonzero entries in blocks, without
+    loading the entire tensor into RAM. Shared file mappings are opened and released independently for each block,
+    so the original mapping does not accumulate resident pages during the scan.
+
+    Inputs
+    ------
+    data: 1-D float memmap
+        Nonzero tensor values, with unique coordinates in idxs.
+    idxs: 2-D integer memmap
+        Nonzero coordinates, of shape (nnz, L); zero-based and with no duplicate rows.
+    dims: list, tuple or array
+        Tensor dimensions, with L entries.
+
+    Outputs
+    -------
+    Tsize: float
+        Frobenius norm of the tensor, including its implicit zeros.
+    """
+
+    if np.ndim(data) != 1 or np.ndim(idxs) != 2 or idxs.shape != (len(data), len(dims)):
+        raise ValueError('Expected data.shape=(nnz,) and idxs.shape=(nnz, L).')
+
+    if np.asarray(data).dtype.kind != 'f' or np.asarray(idxs).dtype.kind not in 'iu':
+        raise ValueError('data must be floating point and idxs must be integer arrays.')
+
+    if any(int(d) <= 0 for d in dims):
+        raise ValueError('All tensor dimensions must be positive.')
+
+    Tsize = 0.0
+
+    with ExitStack() as stack:
+        data_source = crt.sparse_norm_source(data, stack)
+        idxs_source = crt.sparse_norm_source(idxs, stack)
+
+        for start in range(0, len(data), OUT_OF_CORE_CHUNK_SIZE):
+            stop = min(start + OUT_OF_CORE_CHUNK_SIZE, len(data))
+
+            with crt.sparse_norm_block(data, data_source, start, stop) as values:
+                if not np.all(np.isfinite(values)):
+                    raise ValueError('data must contain only finite numbers.')
+
+                Tsize = np.sqrt(Tsize**2 + norm(values)**2)
+                del values
+
+            with crt.sparse_norm_block(idxs, idxs_source, start, stop) as coordinates:
+                for l, d in enumerate(dims):
+                    column = coordinates[:, l]
+
+                    if np.any(column >= int(d)) or (coordinates.dtype.kind == 'i' and np.any(column < 0)):
+                        raise ValueError('Sparse tensor coordinates must be within dims.')
+
+                    del column
+
+                del coordinates
+
+    if Tsize == 0.0:
+        raise ValueError('Out-of-core sparse tensor must contain nonzero values.')
+
+    return Tsize
+
+
+def sparse_residual_out_of_core(data, idxs, dims, factors):
+    """
+    Compute the relative error between a sparse tensor and its CPD, considering only the entries specified by idxs. 
+    The computation is performed in blocks without explicitly storing the approximated tensor, allowing the original 
+    tensor to be stored on disk.
+
+    Inputs
+    ------
+    data: 1-D float array
+        Nonzero tensor values, possibly memory mapped.
+    idxs: 2-D integer array
+        Coordinates of the nonzero tensor entries.
+    dims: list, tuple or array
+        Tensor dimensions.
+    factors: list of 2-D arrays
+        The factor matrices.
+
+    Outputs
+    -------
+    error: float
+        Relative error restricted to the coordinates in idxs.
+    """
+
+    Tsize = sparse_norm_out_of_core(data, idxs, dims)
+    error = 0.0
+
+    for start in range(0, len(data), OUT_OF_CORE_CHUNK_SIZE):
+        stop = min(start + OUT_OF_CORE_CHUNK_SIZE, len(data))
+        error += crt.sparse_squared_residual(data[start:stop], idxs[start:stop], factors)
+
+    return np.sqrt(error) / Tsize
+
 
 def unsort_dims(factors, ordering):
     """
@@ -133,11 +288,10 @@ def output_info(T1, Tsize, T1_approx,
                 errors_main, errors_refine, 
                 improv_main, improv_refine, 
                 gradients_main, gradients_refine, 
-                stop_main, stop_refine,
-                options):
+                stop_main, stop_refine, init_factors,
+                options, relative_error=None):
     """
-    Constructs the class containing the information of all relevant outputs relative to the computation of a third order
-    CPD.
+    Constructs the class containing the information of all relevant outputs relative to the computation a CPD.
     """
 
     if options.refine:
@@ -145,7 +299,9 @@ def output_info(T1, Tsize, T1_approx,
     else:
         num_steps = size(step_sizes_main)
 
-    if options.refine:
+    if relative_error is not None:
+        rel_error = relative_error
+    elif options.refine:
         rel_error = errors_refine[-1]
     elif type(T1) == ndarray:
         rel_error = crt.fastnorm(T1, T1_approx)/Tsize
@@ -156,7 +312,7 @@ def output_info(T1, Tsize, T1_approx,
         data, idxs, dims = T1
         idxs = array(idxs)
         factors = T1_approx
-        rel_error = crt.sparse_fastnorm(data, idxs, dims, factors)/Tsize
+        rel_error = mlinalg.sparse_cpd_error(data, idxs, dims, Tsize, factors)
 
     class output:
         def __init__(self):
@@ -168,6 +324,7 @@ def output_info(T1, Tsize, T1_approx,
             self.improv = [improv_main, improv_refine]
             self.gradients = [gradients_main, gradients_refine]
             self.stop = [stop_main, stop_refine]
+            self.init_factors = init_factors
             self.conditioning = options.conditioning
             self.options = options
 
@@ -240,7 +397,7 @@ def make_final_outputs(num_steps, rel_error, accuracy, outputs, options):
     return final_outputs
 
 
-def make_options(options):
+def make_options(options=None):
     """
     This function constructs the whole class of options based on the options the user requested. 
     This is the format read by the program.
@@ -252,6 +409,10 @@ def make_options(options):
         - cg_factor is the multiplying factor for the 'cg' method.
         - cg_tol is the tolerance error to stop the iterations of the inner method.
     """
+
+    if options is None:
+        class options:
+            pass
 
     # Initialize default options.
     class temp_options:
@@ -276,13 +437,15 @@ def make_options(options):
             self.refine = False
             self.symm = False
             self.factors_norm = 0
-            self.trials = 3
+            self.trials = 30
             self.display = 0
+            self.profile = False
             self.epochs = 1
             self.gpu = False
-            self.mkl_dot = True
             self.svd_n_components = None
+            self.out_of_core_tempdir = os.getcwd()
             self.conditioning = []
+            self.num_threads = None
 
     temp_options = temp_options()
 
@@ -320,6 +483,8 @@ def make_options(options):
             temp_options.bi_method_parameters[1] = 100
         elif options.bi_method == 'als':
             temp_options.bi_method_parameters[1] = 500
+        else:
+            temp_options.bi_method_parameters[1] = 1
     if 'bi_method_maxiter' in dir(options):
         temp_options.bi_method_parameters[1] = options.bi_method_maxiter   
     if 'bi_method_tol' in dir(options):
@@ -345,16 +510,20 @@ def make_options(options):
         temp_options.trials = options.trials
     if 'display' in dir(options):
         temp_options.display = options.display
+    if 'profile' in dir(options):
+        temp_options.profile = options.profile
     if 'epochs' in dir(options):
         temp_options.epochs = options.epochs
     if 'gpu' in dir(options):
         temp_options.gpu = options.gpu
-    if 'mkl_dot' in dir(options):
-        temp_options.mkl_dot = options.mkl_dot
     if 'svd_n_components' in dir(options):
         temp_options.svd_n_components = options.svd_n_components
     if 'conditioning' in dir(options):
         temp_options.conditioning = options.conditioning
+    if 'out_of_core_tempdir' in dir(options):
+        temp_options.out_of_core_tempdir = options.out_of_core_tempdir
+    if 'num_threads' in dir(options):
+        temp_options.num_threads = options.num_threads
 
     # If gpu is True, the variable mlsvd_method is set to 'gpu', which is a special strategy aiming to minimize the
     # memory size of the data passed to the GPU. This strategy is based on the classic MLSVD method. In the case the
@@ -368,20 +537,42 @@ def make_options(options):
 
 def tt_core(V, dims, r1, r2, l):
     """
-    Computation of one core of the CPD Tensor Train function (cpdtt).
+    Computes one core of the CPD Tensor Train (cpdtt) via truncated randomized SVD, using k >= r2 singular components 
+    for improved accuracy and retaining only r2.
     """
 
+    # Reshape the remaining tensor into a matrix.
     V = V.reshape(r1*dims[l], mlinalg.multiply_dims(dims[l+1:]), order='F')
-    low_rank = min(V.shape[0], V.shape[1])
-    U, S, V = rand_svd(V, low_rank, n_iter=0)
-    U = U[:, :r2]
-    S = diag(S)
-    V = dot(S, V)
-    V = V[:r2, :]
-    if r1 == 1:
+
+    if l == 0:
+        # Compute the leading left singular vectors via eigendecomposition
+        # of the Gram matrix.
+        _, U = np.linalg.eigh(V @ V.T)
+        U = U[:, -r2:][:, ::-1].copy()
+
+        # Propagate S @ V using the identity U.T @ V_original = S @ V.
+        V = U.T @ V
+
+    else:
+        # Estimate the number of singular components using the MLSVD heuristic.
+        L = len(dims)
+        dim = min(V.shape)
+        low_rank = min(r2, dim)
+        n_components = min(dim, max(1, int(max(L, np.log10(dim*dim*L)) * low_rank / 2)))
+
+        # Compute the randomized SVD.
+        U, S, V = rand_svd(V, n_components, n_iter=0)
+
+        # Retain the leading r2 components and propagate S @ V.
+        U = U[:, :r2].copy()
+        V = S[:r2, None] * V[:r2, :]
+
+    # Reshape the left singular vectors into the current TT core.
+    if l == 0:
         g = U.reshape(dims[l], r2, order='F') 
     else:
-        g = U.reshape(r1, dims[l], r2, order='F')   
+        g = U.reshape(r1, dims[l], r2, order='F')  
+         
     return V, g
 
 
@@ -432,12 +623,14 @@ def cpd_cores(G, max_trials, epochs, R, display, options):
     """
     
     L = len(G)
+    if options.initialization == 'smart':
+        max_trials = 1
     
     # The number of epochs is increased in 1 if necessary to be odd.
     if epochs % 2 == 0:
         epochs += 1
     
-    # List of CPD's.
+    # List of CPDs.
     cpd_list = [l for l in range(L-2)]
     
     # Outputs is a list containing the output class of each CPD.
@@ -454,12 +647,17 @@ def cpd_cores(G, max_trials, epochs, R, display, options):
             print('CPD 1')
         factors, output = tfx.tricpd(G[1], R, options)
         X, Y, Z = factors
-        if output.rel_error < best_error:
+        cond = np.linalg.cond(Z)
+
+        if output.rel_error < best_error and cond < 1e12:
             best_output = output
             best_error = output.rel_error
             best_X, best_Y, best_Z = X, Y, Z
             if best_error < 1e-4:
-                break
+                break       
+
+    if best_error == inf:
+        raise np.linalg.LinAlgError("No well-conditioned TT-CPD connection matrix was found after all trials.") 
                 
     outputs[0] = best_output
     cpd_list[0] = [best_X, best_Y, best_Z]
@@ -486,13 +684,18 @@ def cpd_cores(G, max_trials, epochs, R, display, options):
                         print()
                         print('CPD', l)
                     X, Y, Z, output = tfx.bicpd(G[l], R, [fixed_X, 0], options)
-                    if output.rel_error < best_error:
+                    cond = np.linalg.cond(Z)
+                    
+                    if output.rel_error < best_error and cond < 1e12:
                         best_output = output
                         best_error = output.rel_error
                         best_X, best_Y, best_Z = fixed_X, Y, Z
                         if best_error < 1e-4:
                             break
-                
+
+                if best_error == inf:
+                    raise np.linalg.LinAlgError("No well-conditioned TT-CPD connection matrix was found after all trials.") 
+                                
                 if epoch == epochs-1:
                     outputs[l-1] = best_output
                     cpd_list[l-1] = [fixed_X, best_Y, best_Z]
@@ -514,12 +717,17 @@ def cpd_cores(G, max_trials, epochs, R, display, options):
                         print()
                         print('CPD', l)
                     X, Y, Z, output = tfx.bicpd(G[l], R, [fixed_Z, 2], options)
-                    if output.rel_error < best_error:
+                    cond = np.linalg.cond(X)
+                    
+                    if output.rel_error < best_error and cond < 1e12:
                         best_output = output
                         best_error = output.rel_error
                         best_X, best_Y, best_Z = X, Y, fixed_Z
                         if best_error < 1e-4:
                             break
+
+                if best_error == inf:
+                    raise np.linalg.LinAlgError("No well-conditioned TT-CPD connection matrix was found after all trials.") 
                             
                 if epoch == epochs-2:
                     outputs[l-1] = best_output
@@ -683,4 +891,29 @@ def sparse2txt(idxs, data, filename, start=1):
             line = ''.join([f'{x} ' for x in (i + 1)]) + str(d) + '\n'
             f.write(line)
             
+    return
+
+
+def close_owned_maps(sparse_tensor, owned):
+    """
+    Close memory maps created by the file-based sparse tensor loaders.
+
+    Inputs
+    ------
+    sparse_tensor: list or None
+        Tensor values, coordinates and dimensions returned by a loader.
+    owned: sequence of ints
+        Positions of arrays owned by the temporary-file wrapper. Maps
+        provided directly by the user are not closed.
+    """
+
+    if sparse_tensor is None:
+        return
+    for i in owned:
+        item = sparse_tensor[i]
+        if isinstance(item, np.memmap):
+            mmap = getattr(item, '_mmap', None)
+            if mmap is not None and not mmap.closed:
+                mmap.close()
+
     return

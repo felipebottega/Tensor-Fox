@@ -7,7 +7,7 @@ long_description = (here / 'README.md').read_text(encoding='utf-8')
 
 setup(
     name='TensorFox',
-    version='1.2.2',
+    version='2.0.0',
     description='Tensor Fox is a high performance package of multilinear algebra and tensor routines, with focus on the Canonical Polyadic Decomposition (CPD), also called PARAFAC or CANDECOMP.',
     long_description=long_description,
     long_description_content_type='text/markdown',
@@ -26,7 +26,8 @@ setup(
           'matplotlib>=3.3.4',
           'numba>=0.53.1',
           'IPython>=7.31.1',
-          'sparse_dot_mkl>=0.7',
+          'psutil>=7.0.0',
+          'rapidgzip>=0.16.2'
       ],
 
 )

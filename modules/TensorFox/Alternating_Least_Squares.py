@@ -6,16 +6,19 @@
 
 # Python modules
 import numpy as np
+import time
+from math import prod
 from numpy import inf, mean, copy, concatenate, empty, float64, dot
 from numpy.linalg import norm, pinv
 
 # Tensor Fox modules
+import TensorFox.Auxiliar as aux
 import TensorFox.Conversion as cnv
 import TensorFox.Critical as crt
 import TensorFox.MultilinearAlgebra as mlinalg
 
 
-def als(T, factors, R, options):
+def als(T, factors, R, options, is_bicpd=False):
     """
     This function uses the ALS method to compute an approximation of T with rank R. 
 
@@ -44,6 +47,8 @@ def als(T, factors, R, options):
         Gradient of the error function at each iteration.
     stop: 0, 1, 2, 3, 4, 5, 6 or 7
         This value indicates why the function stopped. See the function dGN for more details.
+    is_bicpd: bool
+        It is True when this function was called from the Tensor Train computation.
     """  
 
     # INITIALIZE RELEVANT VARIABLES 
@@ -57,6 +62,11 @@ def als(T, factors, R, options):
     symm = options.symm
     display = options.display
     factors_norm = options.factors_norm
+    profile = options.profile
+
+    if is_bicpd:
+        maxiter = options.bi_method_parameters[1]
+        tol = options.bi_method_parameters[2]
 
     # Verify if some factor should be fixed or not. This only happens when the bicpd function was called.
     L = len(factors)
@@ -69,6 +79,10 @@ def als(T, factors, R, options):
             factors[l] = factors[l][0]
                 
     # Set the other variables.
+    if profile:
+        start = time.time()
+    if not (T.flags.c_contiguous or T.flags.f_contiguous):
+        T = np.ascontiguousarray(T)
     Tsize = norm(T)
     error = 1
     best_error = inf
@@ -84,9 +98,9 @@ def als(T, factors, R, options):
     gradients = empty(maxiter)
     best_factors = [copy(factors[l]) for l in range(L)]
 
-    # Compute unfoldings.
-    Tl = [cnv.unfold(T, l+1) for l in range(L)]
-    T1_approx = empty(Tl[0].shape, dtype=float64)
+    if profile:
+        end = time.time()
+        print(f"ALS preparation: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
     if display > 1:
         if display == 4:
@@ -112,7 +126,9 @@ def als(T, factors, R, options):
         old_error = error
                        
         # ALS iteration call.
-        factors = als_iteration(Tl, factors, fix_mode)
+        if profile:
+            start = time.time()
+        factors = als_iteration(T, factors, fix_mode)
         x = concatenate([factors[l].flatten('F') for l in range(L)])
                                      
         # Transform factors.
@@ -122,10 +138,17 @@ def als(T, factors, R, options):
             for l in range(L):
                 if fix_mode == l:
                     factors[l] = copy(orig_factors[l])
+        if profile:
+            end = time.time()
+            print(f"ALS factor update iteration {it+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
                                           
         # Compute error.
-        T1_approx = cnv.cpd2unfold1(T1_approx, factors)
-        error = crt.fastnorm(Tl[0], T1_approx) / Tsize
+        if profile:
+            start = time.time()
+        error = cnv.dense_cpd_error(T, factors) / Tsize
+        if profile:
+            end = time.time()
+            print(f"ALS error iteration {it+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
         # Update best solution.
         if error < best_error:
@@ -201,64 +224,75 @@ def als(T, factors, R, options):
     return factors, step_sizes, errors, improv, gradients, stop
 
 
-def als_iteration(Tl, factors, fix_mode):
+def als_iteration(T, factors, fix_mode):
     """
-    This function the ALS iterations, that is, it computes the pseudoinverse with respect to the modes. This 
-    implementation is simple and not intended to be optimal. 
+    Computes one ALS iteration by contracting two groups of modes of T. The factors are updated sequentially, and the 
+    contraction associated with each group is reused throughout its updates. The Gram matrix of a Khatri-Rao product is 
+    computed as the Hadamard product of the individual Gram matrices.
+
+    Inputs
+    ------
+    T: float array
+        The tensor to be approximated.
+    factors: list of float 2-D arrays
+        The current factor matrices.
+    fix_mode: int
+        Index of the fixed factor, or -1 if all factors are updated.
+
+    Outputs
+    -------
+    factors: list of float 2-D arrays
+        The updated factor matrices.
     """
-    
-    # Initialize first variables.
+
     L = len(factors)
     R = factors[0].shape[1]
-    dims = [factors[l].shape[0] for l in range(L)]
-    
-    # Main computations for the general case.
-    if fix_mode == -1:
-        for l in range(L):
-            itr = [l for l in reversed(range(L))]
-            itr.remove(l)
-            M = factors[itr[0]]
+    dims = T.shape
 
-            # Compute Khatri-Rao products W^(L) ⊙ ... ⊙ W^(l+1) ⊙ W^(l-1) ⊙ ... ⊙ W^(1).
-            for ll in range(L-2):
-                tmp = M
-                dim1, dim2 = tmp.shape[0], dims[itr[ll+1]]
-                M = empty((dim1*dim2, R), dtype=float64)
-                M = mlinalg.khatri_rao(tmp, factors[itr[ll+1]], M)
+    # Choose a split that minimizes the largest product of dimensions, without changing the update order.
+    split = min(range(1, L), key=lambda k: (max(prod(dims[:k]), prod(dims[k:])), abs(k-L//2)))    
+    order = 'F' if T.flags.f_contiguous and not T.flags.c_contiguous else 'C'
+    M = T.reshape(prod(dims[:split]), prod(dims[split:]), order=order)
+    grams = [dot(W.T, W) for W in factors]
 
-            factors[l] = dot(Tl[l], pinv(M.T))
+    for group, other in [(range(split), range(split, L)), (range(split, L), range(split))]:
+        if len(group) == 1 and group[0] == fix_mode:
+            continue
 
-        return factors
-    
-    # If fix_mode != -1, it is assumed that the program is using the bicpd function.
-    # This part is only used for third order tensors.
-    X, Y, Z = factors
-    T1, T2, T3 = Tl
-        
-    if fix_mode == 0:
-        M = empty((Z.shape[0] * X.shape[0], R))
-        M = mlinalg.khatri_rao(Z, X, M)
-        Y = dot( T2, pinv(M.T) )
-        M = empty((Y.shape[0] * X.shape[0], R))
-        M = mlinalg.khatri_rao(Y, X, M)
-        Z = dot( T3, pinv(M.T) )
-                
-    elif fix_mode == 1:
-        X, Y, Z = factors
-        M = empty((Z.shape[0] * Y.shape[0], R))
-        M = mlinalg.khatri_rao(Z, Y, M)
-        X = dot( T1, pinv(M.T) )
-        M = empty((Y.shape[0] * X.shape[0], R))
-        M = mlinalg.khatri_rao(Y, X, M)
-        Z = dot( T3, pinv(M.T) )
-                
-    elif fix_mode == 2:
-        X, Y, Z = factors
-        M = empty((Z.shape[0] * Y.shape[0], R))
-        M = mlinalg.khatri_rao(Z, Y, M)
-        X = dot( T1, pinv(M.T) )
-        M = empty((Z.shape[0] * X.shape[0], R))
-        M = mlinalg.khatri_rao(Z, X, M)
-        Y = dot( T2, pinv(M.T) )
-        
-    return [X, Y, Z]       
+        # Contract with the factors outside the current group, which do not change during these updates.
+        modes = list(other) if order == 'C' else list(reversed(other))
+        K = factors[modes[0]]
+        for l in modes[1:]:
+            K = (K[:, None, :] * factors[l][None, :, :]).reshape(-1, R)
+        P = dot(M, K) if group[0] == 0 else dot(M.T, K)
+        del K
+        P = P.reshape(tuple(dims[l] for l in group) + (R,), order=order)
+
+        # Update the factors in the current group in the original ALS order.
+        size = len(group)
+        for i, l in enumerate(group):
+            if l == fix_mode:
+                continue
+            if size == 1:
+                N = P
+            else:
+                args = [P, list(range(size)) + [size]]
+                for j, ll in enumerate(group):
+                    if j != i:
+                        args.extend([factors[ll], [j, size]])
+                args.append([i, size])
+                N = np.einsum(*args, optimize=True)
+
+            G = np.ones((R, R))
+            for ll in range(L):
+                if ll != l:
+                    G *= grams[ll]
+            factors[l] = dot(N, pinv(G))
+            grams[l] = dot(factors[l].T, factors[l])
+
+        del N, P
+
+        if size > 1:
+            del args
+
+    return factors

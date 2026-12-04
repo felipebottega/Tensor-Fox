@@ -94,7 +94,7 @@ def infotens(T):
     
     # Multilinear rank.
     class options:
-        display = 3
+        display = 5
 
     options = aux.make_options(options)
     print('Computing multilinear rank...')
@@ -106,7 +106,7 @@ def infotens(T):
     
     # Estimate of the rank of T.
     print('Computing rank...')
-    r, error_per_rank = tfx.rank(T, plot=False)
+    r, error_per_rank = tfx.find_rank(T, plot=False)
     print()
     
     return
@@ -452,10 +452,14 @@ def make_plots(names,
     return
 
 
-def show_options(output):
+def show_options(output=None):
     """
     This function display all parameter options used in a previous call of the cpd function.
     """
+
+    if output is None:
+        class output:
+            options = aux.make_options()
 
     members_names = [attr for attr in dir(output.options) if not attr.startswith("__")]
     members = [getattr(output.options, attr) for attr in dir(output.options) if not attr.startswith("__")]

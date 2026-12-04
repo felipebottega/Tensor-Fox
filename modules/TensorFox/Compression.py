@@ -24,28 +24,28 @@
 
 # Python modules
 import sys
+import tempfile
 import time
+from contextlib import nullcontext
+import numba
+import multiprocessing
 import numpy as np
-from numpy import identity, ones, empty, array, uint64, float32, float64, copy, sqrt, dot, ndarray, argmax, newaxis, sign, log10
+from math import prod as integer_product
+from numpy import identity, ones, empty, array, uint64, float32, float64, copy, sqrt, dot, argmax, newaxis, sign, log10
 from numpy.linalg import norm
-from scipy import sparse
-from scipy.linalg import qr, svd
+from scipy.linalg import qr, lu, svd, get_lapack_funcs
+import psutil
 import warnings
 warnings.simplefilter(action='ignore', category=FutureWarning)
 
 # Tensor Fox modules
+import TensorFox.Critical as crt
 import TensorFox.Auxiliar as aux
 import TensorFox.Conversion as cnv
 import TensorFox.MultilinearAlgebra as mlinalg
 
-# try to import dot_product_mkl. It will be used in intermediate computations.
-try:
-    from sparse_dot_mkl import dot_product_mkl
-except:
-    print('-> Module sparse_dot_mkl could not be imported. Tensor Fox routine will be used for sparse matrix multiplications.\nFor more information see https://github.com/felipebottega/Tensor-Fox/blob/master/README.md#sparse-dot-mkl-requirements.', file=sys.stderr)
 
-
-def mlsvd(T, Tsize, R, options):
+def mlsvd(T, Tsize, R, options, ordering=None):
     """
     This function computes a truncated MLSVD of tensors of any order. The output is such that T = (U_1,...,U_L)*S, and
     UT is the list of the transposes of U.
@@ -55,49 +55,74 @@ def mlsvd(T, Tsize, R, options):
 
     Inputs
     ------
-    T: float array
-        Objective tensor in coordinates.
+    T: float array or list
+        Tensor in coordinates, or sparse tensor T = [data, idxs, dims]. 
+        For out-of-core MLSVD, data and idxs must be NumPy .npy arrays opened with np.load(path, mmap_mode='r'). The 
+        array data has shape (nnz,) and floating-point values, idxs has shape (nnz, L) and contains zero-based integer 
+        indices, one unique coordinate row per nonzero tensor entry. dims is a small sequence of L positive integers. 
+        data[i] is the value at coordinate idxs[i, :]. Both disk-backed arrays may have arbitrary entry order. Temporary 
+        disk files are used to group fibers, while the factor matrices and dense compressed core remain in RAM.
     Tsize: float
         Frobenius norm of T.
     R: int
         An upper bound for the multilinear rank of T. Normally one will use the rank of T.
-    options: class with the parameters previously defined.
+    options: class
+        Class with the parameters previously defined.
+    ordering: sequence of ints or None
+        Physical column indices in idxs corresponding to the logical tensor modes. This parameter is mandatory for 
+        out-of-core sparse tensors. If the modes have not been reordered, use ordering=np.arange(len(dims)). This 
+        parameter is ignored for dense and in-memory sparse tensors.
 
     Outputs
     -------
     S: float array
         Core tensor of the MLSVD.
-    U: list of float 2-D arrays
-        List with truncated matrices of the original U.
-    T1: float 2-D arrays
-        First unfolding of T.
-    sigmas: list of float 1-D arrays
-        List with truncated arrays of the original sigmas.
+    U: list of float 2-D arrays or None
+        List with truncated matrices of the original U, or None when compression is disabled.
+    T1: float 2-D array, sparse matrix or None
+        First unfolding of T, or None when compression is disabled or the out-of-core path is used.
+    sigmas: list of float 1-D arrays or None
+        List with truncated arrays of the original sigmas, or None when compression is disabled.
+    rel_error: float or None
+        Only available if display > 2 or display < -1. Equal to zero when compression is disabled.
     """   
 
     # INITIALIZE RELEVANT VARIABLES.
 
     sigmas = []
     U = []
-    
-    # Verify if T is sparse, in which case it will be given as a list with the data.
-    if type(T) == list:
-        data, idxs, dims = T
-        data = array(data, dtype=float64)
-        idxs = array(idxs, dtype=uint64)
-        dims = array(dims)
-    else:
-        dims = T.shape
-    L = len(dims) 
 
-    # Set options.
+     # Set options.
     options = aux.make_options(options)
+    profile = options.profile
     trunc_dims = options.trunc_dims
     display = options.display
     mlsvd_method = options.mlsvd_method
     tol_mlsvd = options.tol_mlsvd
-    mkl_dot = options.mkl_dot
     svd_n_components = options.svd_n_components
+    num_threads = options.num_threads
+    
+    # Verify if T is sparse, in which case it will be given as a list with the data.
+    if type(T) == list:
+        data, idxs, dims = T
+        out_of_core = isinstance(data, np.memmap) or isinstance(idxs, np.memmap)
+        if not out_of_core:
+            data = array(data, dtype=float64)
+            idxs = array(idxs, dtype=uint64)
+        dims = array(dims)
+        numba.set_num_threads(max(1, int(multiprocessing.cpu_count() - 2)) if num_threads is None else num_threads)
+    else:
+        dims = T.shape
+    L = len(dims) 
+
+    # Make sure that the order of the tensor dimensions matches the order of the coordinates stored on disk.
+    if type(T) == list and out_of_core:
+        if ordering is None:
+            sys.exit('The ordering parameter must be provided for out-of-core tensors. Use ordering=np.arange(L) if the tensor modes have not been reordered.')
+        ordering = np.asarray(ordering)
+        if ordering.shape != (L,) or not np.issubdtype(ordering.dtype, np.integer) or not np.array_equal(np.sort(ordering), np.arange(L)):
+            sys.exit('The ordering parameter must be a permutation of the tensor modes.')
+
     if type(tol_mlsvd) == list:
         if L > 3:
             tol_mlsvd = tol_mlsvd[0]
@@ -109,68 +134,125 @@ def mlsvd(T, Tsize, R, options):
         import pycuda.autoinit
         from skcuda import linalg, rlinalg
 
+    # Compression is mandatory for sparse tensors.
+    if type(T) == list and tol_mlsvd == -1:
+        tol_mlsvd = 1e-16
+        options.tol_mlsvd = tol_mlsvd
+
+    # Verify if the rank heuristic fits within the available RAM budget.
+    if tol_mlsvd != -1 and svd_n_components is None:
+        fallback_ranks, required_memory_gib = memory_rank_heuristic(dims, R)
+    else:
+        fallback_ranks = []
+
     # tol_mlsvd = -1 means no truncation and no compression, that is, the original tensor.
     if tol_mlsvd == -1:
-        T1 = cnv.unfold(T, 1)
-        U = [identity(dims[l]) for l in range(L)]
-        sigmas = [ones(dims[l]) for l in range(L)]
-        if display > 2 or display < -1:
-            return T, U, T1, sigmas, 0.0
-        else:
-            return T, U, T1, sigmas
+        return T, None, None, None, 0.0
     
-    # T is sparse.        
+    # T is sparse, with memory-mapped nonzeros and indices.
+    elif type(T) == list and out_of_core:
+        S, U, sigmas = mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=ordering)
+        T1 = None
+
+    # T is sparse.
     elif type(T) == list:
-        for l in range(L):
+        try:
+            for l in range(L):
+                if display != 0 and display != 5:
+                    print('    Compressing unfolding mode', l+1)
+                if profile:
+                    start = time.time()
+                if l == 0:
+                    T1 = cnv.sparse_unfold(data, idxs, dims, l+1)
+                    Tl = T1
+                else:
+                    Tl = cnv.sparse_unfold(data, idxs, dims, l+1)
+                if profile:
+                    end = time.time()
+                    print(f"MLSVD unfolding mode {l+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+                mlsvd_method = 'sparse'
+                if profile:
+                    start = time.time()
+                U, sigmas, Vlt, dim = compute_svd(Tl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, gpu, L, l, svd_n_components, fallback_ranks)
+                if profile:
+                    end = time.time()
+                    print(f"MLSVD SVD mode {l+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+
+            # Compute (U_1^T,...,U_L^T)*T = S.
+            UT = [U[l].T for l in range(L)]
             if display != 0:
-                print('    Compressing unfolding mode', l+1)
-            Tl = cnv.sparse_unfold(data, idxs, dims, l+1)
-            if l == 0:
-                T1 = cnv.sparse_unfold(data, idxs, dims, l+1)
-            mlsvd_method = 'sparse'
-            U, sigmas, Vlt, dim = compute_svd(Tl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, gpu, mkl_dot, L, l, svd_n_components, display)
+                print('    Computing sparse multilinear multiplication')
+            if profile:
+                start = time.time()
+            S = mlinalg.sparse_multilin_mult(UT, data, idxs, dims, profile=profile)
+            if profile:
+                end = time.time()
+                print(f"MLSVD sparse multilinear multiplication: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
             
-        # Compute (U_1^T,...,U_L^T)*T = S.
-        UT = [U[l].T for l in range(L)]
-        if display != 0:
-            print('    Computing sparse multilinear multiplication')
-        S = mlinalg.sparse_multilin_mult(UT, data, idxs, dims)
-            
+            success = True
+        except (ValueError, OverflowError, MemoryError):
+            # The sparse unfolding failed. Restart the MLSVD without explicit unfoldings.
+            if display != 0:
+                print('    Switching to out-of-core MLSVD')
+            success = False
+
+        # In-memory sparse coordinates were already reordered by sort_dims.
+        if not success:
+            T1 = None
+            Tl = None
+            Vlt = None
+            U = []
+            sigmas = []
+            S, U, sigmas = mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks)
 
     # Compute MLSVD base on sequentially truncated method.
     elif mlsvd_method == 'seq':
         S_dims = copy(dims)
         S = T
         for l in range(L):
-            if display != 0:
+            if display != 0 and display != 5:
                 print('    Compressing unfolding mode', l+1)
+            if profile:
+                start = time.time()
             Sl = cnv.unfold(S, l+1)
             if l == 0:
                 T1 = cnv.unfold_C(S, l+1)
-            U, sigmas, Vlt, dim = compute_svd(Sl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, gpu, mkl_dot, L, l, svd_n_components, display)
+            U, sigmas, Vlt, dim = compute_svd(Sl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, gpu, L, l, svd_n_components, fallback_ranks)
 
             # Compute l-th unfolding of S truncated at the l-th mode.
             Sl = (Vlt.T * sigmas[-1]).T
             S_dims[l] = dim
-            S = empty(S_dims, dtype=float64)
-            S = cnv.foldback(S, Sl, l+1)
+            S = cnv.foldback(Sl, S_dims, l+1)
+            if profile:
+                end = time.time()
+                print(f"MLSVD sequential compression mode {l+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
     # Compute MLSVD based on classic method.
     elif mlsvd_method == 'classic':
         for l in range(L):
-            if display != 0:
+            if display != 0 and display != 5:
                 print('    Compressing unfolding mode', l+1)
+            if profile:
+                start = time.time()
             Tl = cnv.unfold(T, l+1)
             if l == 0:
                 T1 = cnv.unfold_C(T, l+1)
-            U, sigmas, Vlt, dim = compute_svd(Tl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, gpu, mkl_dot, L, l, svd_n_components, display)
+            U, sigmas, Vlt, dim = compute_svd(Tl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, gpu, L, l, svd_n_components, fallback_ranks)
+            if profile:
+                end = time.time()
+                print(f"MLSVD compression mode {l+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
         # Compute (U_1^T,...,U_L^T)*T = S.
         UT = [U[l].T for l in range(L)]
+        if profile:
+            start = time.time()
         S = mlinalg.multilin_mult(UT, T1, dims)
+        if profile:
+            end = time.time()
+            print(f"MLSVD multilinear multiplication: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
     # Specific truncation is given by the user.
-    if type(trunc_dims) == list:
+    if type(trunc_dims) == list and not (type(T) == list and out_of_core):
         slices = []
         for l in range(L):
             slices.append(slice(0, trunc_dims[l]))
@@ -179,55 +261,99 @@ def mlsvd(T, Tsize, R, options):
 
     # Compute error of compressed tensor.
     if display > 2 or display < -1:
+        # Sparse tensor.
+        if profile:
+            start = time.time()
         if type(T) == list:
             best_error = mlinalg.compute_error(T, Tsize, S, U, dims)
+        # Dense tensor.
         else:
-            S1 = cnv.unfold(S, 1)
-            best_error = mlinalg.compute_error(T, Tsize, S1, U, S.shape)
+            best_error = mlinalg.compute_error(T, Tsize, S, U, S.shape)
+        if profile:
+            end = time.time()
+            print(f"MLSVD compression error: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+            
         return S, U, T1, sigmas, best_error
 
-    return S, U, T1, sigmas
+    return S, U, T1, sigmas, None
 
 
-def compute_svd(Tl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, gpu, mkl_dot, L, l, svd_n_components, display):
+def compute_svd(Tl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, gpu, L, l, svd_n_components, fallback_ranks):
     """
-    Subroutine of the function mlsvd. This function performs the SVD of a given unfolding.
+    Subroutine of mlsvd that computes a truncated randomized SVD of a tensor unfolding.
+    For sparse tensors, the SVD is computed through the Gram matrix. The number of singular components is determined by
+    the rank heuristic, the memory-based fallback ranks, or svd_n_components when explicitly specified by the user.
+    The resulting decomposition is further truncated by clean_compression.
+
+    Inputs
+    ------
+    Tl: float 2-D array or sparse matrix
+        Tensor unfolding to be decomposed.
+    U: list of float 2-D arrays
+        Previously computed compression matrices.
+    sigmas: list of float 1-D arrays
+        Previously computed singular values.
+    dims: sequence of ints
+        Dimensions of the original tensor.
+    R: int
+        Reference rank used to determine the number of singular components.
+    mlsvd_method: str
+        MLSVD method determining how the SVD is computed.
+    tol_mlsvd: float
+        Tolerance used to truncate the singular components.
+    gpu: bool
+        If True, perform the SVD using GPU routines.
+    L: int
+        Order of the original tensor.
+    l: int
+        Zero-based index of the current mode.
+    svd_n_components: int or None
+        Explicit number of singular components. Overrides the rank heuristic.
+    fallback_ranks: list
+         Compression ranks to use when the original MLSVD rank heuristic exceeds the available memory budget. An empty 
+         list means that the original heuristic is used. Ignored when svd_n_components is explicitly specified by the 
+         user.
+
+    Outputs
+    -------
+    U: list of float 2-D arrays
+        Compression matrices, including the newly computed factor.
+    sigmas: list of float 1-D arrays
+        Singular values, including those of the current mode.
+    Vlt: float 2-D array
+        Truncated right singular vectors of the decomposed matrix.
+    dim: int
+        Number of singular components retained after truncation.
     """
     
     low_rank = min(R, dims[l])
+    if svd_n_components is None:
+        if len(fallback_ranks) == 0:
+            n_components = min(dims[l], max(1, int(max(L, log10(dims[l]*dims[l]*L)) * low_rank / 2)))
+        else:
+            n_components = fallback_ranks[l]
+    else:
+        n_components = svd_n_components
 
     if gpu:
         if mlsvd_method == 'gpu' or mlsvd_method == 'sparse':
             tmp = array(dot(Tl, Tl.T), dtype=float32, order='F')
             Tl_gpu = gpuarray.to_gpu(tmp)
-            Ul, sigma_l, Vlt = rlinalg.rsvd(Tl_gpu, k=low_rank, p=10, q=2, method='standard')
+            Ul, sigma_l, Vlt = rlinalg.rsvd(Tl_gpu, k=n_components, p=10, q=2, method='standard')
             sigma_l = sqrt(sigma_l)
         else:
             tmp = array(Tl.T, dtype=float32)
             Tl_gpu = gpuarray.to_gpu(tmp)
-            Ul, sigma_l, Vlt = rlinalg.rsvd(Tl_gpu, k=low_rank, p=10, q=2, method='standard')
+            Ul, sigma_l, Vlt = rlinalg.rsvd(Tl_gpu, k=n_components, p=10, q=2, method='standard')
 
     else:
         if mlsvd_method == 'sparse':
-            if mkl_dot:
-                Tl = sparse_dot_mkl_call(Tl, display)
-            else:  
-                Tl = mlinalg.sparse_dot(Tl)
-            # Number of singular values and vectors to extract.
-            if svd_n_components is None:
-                n_components = int(max(L, log10(dims[l]*dims[l]*L)) * low_rank)
-            else:
-                n_components = svd_n_components
-            Ul, sigma_l, Vlt = randomized_svd(Tl, n_components, mkl_dot, n_oversamples=10, n_iter=2)
+            Tl = mlinalg.sparse_dot(Tl)
+            Ul, sigma_l, Vlt = randomized_svd(Tl, n_components, n_oversamples=10, n_iter=2)
             sigma_l = sqrt(sigma_l)
 
         else:
-            # Number of singular values and vectors to extract.
-            if svd_n_components is None:
-                n_components = low_rank
-            else:
-                n_components = svd_n_components
-            Ul, sigma_l, Vlt = randomized_svd(Tl, n_components, mkl_dot, n_oversamples=10, n_iter=2)
+            Ul, sigma_l, Vlt = randomized_svd(Tl, n_components, n_oversamples=10, n_iter=2)
 
     # Truncate more based on energy.
     Ul, sigma_l, Vlt, dim = clean_compression(Ul, sigma_l, Vlt, tol_mlsvd, L)
@@ -235,27 +361,6 @@ def compute_svd(Tl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, gpu, mkl_dot, L
     U.append(Ul)
 
     return U, sigmas, Vlt, dim
-    
-    
-def sparse_dot_mkl_call(Tl, display):
-    """
-    This function tries to compute the product dot(Tl, Tl.T) with the method from the package sparse_dot_mkl. If this
-    method fails, the program calls the function sparse_dot. 
-    """
-    
-    # Defines environment variable and make import.
-    try:
-        # Set MKL interface layer to int64 before importing the package. This handles bigger tensors.
-        import os
-        os.environ["MKL_INTERFACE_LAYER"] = "ILP64"
-        from sparse_dot_mkl import dot_product_mkl
-        TlT = Tl.T
-        Tl = dot_product_mkl(Tl, TlT, copy=False, dense=True)
-    except Exception as e:
-        print('-> ', str(e) + '.\n-> Using sparse-sparse dot from Tensor Fox.', file=sys.stderr)
-        Tl = mlinalg.sparse_dot(Tl)
-        
-    return Tl
 
 
 def clean_compression(U, sigma, Vt, tol_mlsvd, L):
@@ -284,11 +389,12 @@ def clean_compression(U, sigma, Vt, tol_mlsvd, L):
 
     # INITIALIZE RELEVANT VARIABLES.
     eps = tol_mlsvd/L
+    sigma_squared_sum = np.sum(sigma**2)
 
     # COMPUTE TRUNCATION.
     sigma_len = len(sigma)
     for i in range(1, sigma_len):
-        Tl_trunc_error = np.sum(sigma[i:]**2)/np.sum(sigma**2)
+        Tl_trunc_error = np.sum(sigma[i:]**2)/sigma_squared_sum
         if Tl_trunc_error < eps:
             sigma = sigma[:i]
             U = U[:, :i]
@@ -301,9 +407,9 @@ def clean_compression(U, sigma, Vt, tol_mlsvd, L):
     return U, sigma, Vt, dim
     
     
-def safe_sparse_dot(a, b, mkl_dot):
+def safe_sparse_dot(a, b):
     """
-    Dot product that handle the sparse matrix case correctly
+    Dot product that handle the sparse matrix case correctly.
 
     Parameters
     ----------
@@ -315,89 +421,84 @@ def safe_sparse_dot(a, b, mkl_dot):
     dot_product : array or sparse matrix
         sparse if a and b are sparse.
     """
-    
-    if mkl_dot:
-        try:
-            from sparse_dot_mkl import dot_product_mkl
-        except:
-            mkl_dot = False
-        if mkl_dot:
-            if (sparse.issparse(a) and a.getformat() == 'csr') or (sparse.issparse(b) and b.getformat() == 'csr'):
-                ret = dot_product_mkl(a, b, copy=False, dense=True)
-            else:
-                ret = a @ b
-        else:
-            ret = a @ b
+
+    return a @ b
+
+
+def qr_basis(Y, block_size=None):
+    """
+    Computes the orthonormal factor of the economic QR decomposition without explicitly constructing R.
+    """
+
+    if block_size is None:
+        if not np.isfinite(Y).all():
+            raise ValueError('Nonfinite matrix in QR decomposition.')
+        Y = np.asfortranarray(Y)
     else:
-        ret = a @ b
+        Y = np.asfortranarray(Y)
+        flat = Y.ravel(order='F')
+        for start in range(0, flat.size, block_size):
+            if not np.isfinite(flat[start:start+block_size]).all():
+                raise ValueError('Nonfinite matrix in QR decomposition.')
+        del flat
 
-    return ret
+    geqrf, orgqr = get_lapack_funcs(('geqrf', 'orgqr'), (Y,))
 
+    _, _, work, info = geqrf(Y, lwork=-1, overwrite_a=True)
 
-def randomized_range_finder(A, mkl_dot, size, n_iter, random_state=None):
-    """
-    Computes an orthonormal matrix whose range approximates the range of A.
+    if info != 0:
+        raise ValueError('GEQRF workspace query failed.')
 
-    Parameters
-    ----------
-    A : 2D array
-        The input data matrix
+    Y, tau, work, info = geqrf(Y, lwork=int(work[0]), overwrite_a=True)
 
-    size : integer
-        Size of the return array
+    if info != 0:
+        raise ValueError('GEQRF failed.')
 
-    n_iter : integer
-        Number of power iterations used to stabilize the result
+    Y = Y[:, :min(Y.shape)]
 
-        .. versionadded:: 0.18
+    _, work, info = orgqr(Y, tau, lwork=-1, overwrite_a=True)
 
-    random_state : int, RandomState instance or None, optional (default=None)
-        The seed of the pseudo random number generator to use when shuffling
-        the data, i.e. getting the random vectors to initialize the algorithm.
-        Pass an int for reproducible results across multiple function calls.
-        See :term:`Glossary <random_state>`.
+    if info != 0:
+        raise ValueError('ORGQR workspace query failed.')
 
-    Returns
-    -------
-    Q : 2D array
-        A (size x size) projection matrix, the range of which
-        approximates well the range of the input matrix A.
+    Y, work, info = orgqr(Y, tau, lwork=int(work[0]), overwrite_a=True)
 
-    Notes
-    -----
+    if info != 0:
+        raise ValueError('ORGQR failed.')
 
-    Follows Algorithm 4.3 of
-    Finding structure with randomness: Stochastic algorithms for constructing
-    approximate matrix decompositions
-    Halko, et al., 2009 (arXiv:909) https://arxiv.org/pdf/0909.4061.pdf
+    return Y
 
-    An implementation of a randomized algorithm for principal component
-    analysis
-    A. Szlam et al. 2014
-    """
     
+def randomized_range_finder(A, size, n_iter, random_state=None):
+
     random_state = np.random.mtrand._rand
 
-    # Generating normal random vectors with shape: (A.shape[1], size)
     Q = random_state.normal(size=(A.shape[1], size))
+
     if A.dtype.kind == 'f':
-        # Ensure f32 is preserved as f32
         Q = Q.astype(A.dtype, copy=False)
-    
-    # Perform power iterations with Q to further 'imprint' the top
-    # singular vectors of A in Q
+
     for i in range(n_iter):
-        Q = safe_sparse_dot(A, Q, mkl_dot)
-        Q = safe_sparse_dot(A.T, Q, mkl_dot)
-        
-    # Sample the range of A using by linear projection of Q
-    # Extract an orthonormal basis
-    Q, _ = qr(safe_sparse_dot(A, Q, mkl_dot), mode='economic')
-    
+        Y = safe_sparse_dot(A, Q)
+        del Q
+        Q, U_lu = lu(Y, permute_l=True, overwrite_a=True)
+        del Y, U_lu
+
+        Y = safe_sparse_dot(A.T, Q)
+        del Q
+        Q, U_lu = lu(Y, permute_l=True, overwrite_a=True)
+        del Y, U_lu
+
+    Y = safe_sparse_dot(A, Q)
+    del Q
+
+    Q = qr_basis(Y)
+    del Y
+
     return Q
 
 
-def randomized_svd(M, n_components, mkl_dot, n_oversamples=10, n_iter='auto', transpose='auto', flip_sign=True, random_state=0):
+def randomized_svd(M, n_components, n_oversamples=10, n_iter='auto', transpose='auto', flip_sign=True, random_state=0):
     """
     Computes a truncated randomized SVD
 
@@ -492,10 +593,10 @@ def randomized_svd(M, n_components, mkl_dot, n_oversamples=10, n_iter='auto', tr
         # this implementation is a bit faster with smaller shape[1]
         M = M.T
     
-    Q = randomized_range_finder(M, mkl_dot, size=n_random, n_iter=n_iter, random_state=random_state)
+    Q = randomized_range_finder(M, size=n_random, n_iter=n_iter, random_state=random_state)
 
     # project M to the (k + p) dimensional space using the basis vectors
-    B = safe_sparse_dot(Q.T, M, mkl_dot)
+    B = safe_sparse_dot(Q.T, M)
     
     # compute the SVD on the thin matrix: (k + p) wide
     Uhat, s, V = svd(B, full_matrices=False)
@@ -564,7 +665,7 @@ def svd_flip(u, v, u_based_decision=True):
     return u, v
 
 
-def test_truncation(T, trunc_list, mkl_dot=True, display=True, n_iter=2):
+def test_truncation(T, trunc_list, display=True, n_iter=2):
     """
     This function test one or several possible truncations for the MLSVD of T, showing the error of each one. It is
     possible to accomplish the same results calling the function mlsvd with display=3 but this is not advisable since
@@ -590,7 +691,7 @@ def test_truncation(T, trunc_list, mkl_dot=True, display=True, n_iter=2):
         if l == 0:
             T1 = cnv.unfold_C(T, l+1)
         low_rank = min(dims[l], max_trunc_dims[l])
-        Ul, sigma_l, Vlt = randomized_svd(Tl, low_rank, mkl_dot, n_iter=n_iter)
+        Ul, sigma_l, Vlt = randomized_svd(Tl, low_rank, n_iter=n_iter)
         sigmas.append(sigma_l)
         U.append(Ul)
 
@@ -610,8 +711,7 @@ def test_truncation(T, trunc_list, mkl_dot=True, display=True, n_iter=2):
         S = mlinalg.multilin_mult(current_UT, T1, dims)
 
         # Error of truncation.
-        S1 = cnv.unfold(S, 1)
-        current_error = mlinalg.compute_error(T, Tsize, S1, current_U, current_dims)
+        current_error = mlinalg.compute_error(T, Tsize, S, current_U, current_dims)
         trunc_error.append(current_error)
 
         # Display results.
@@ -622,3 +722,359 @@ def test_truncation(T, trunc_list, mkl_dot=True, display=True, n_iter=2):
 
     return trunc_error
     
+
+def gram_lu_basis(Y):
+    """Compute P @ L from LU in the existing Fortran-ordered workspace, without forming U or P."""
+    flat = Y.ravel(order='F')
+    for start in range(0, flat.size, 1000000):
+        if not np.isfinite(flat[start:start+1000000]).all():
+            raise ValueError('Nonfinite matrix in LU decomposition.')
+    del flat
+    getrf, = get_lapack_funcs(('getrf',), (Y,))
+    Y, piv, info = getrf(Y, overwrite_a=True)
+    if info < 0:
+        raise ValueError('GETRF failed in the implicit Gram range finder.')
+    # Positive info means a singular triangular factor, which is admissible
+    # here: the range finder only uses the permuted lower factor.
+    for j in range(Y.shape[1]):
+        Y[:j, j] = 0.0
+        Y[j, j] = 1.0
+    for j in range(len(piv)-1, -1, -1):
+        r = piv[j]
+        if r != j:
+            Y[[j, r], :] = Y[[r, j], :]
+    return Y
+
+
+def randomized_gram_eigh(records, row_map, nactive, k, seed, active_rows=None, dim=None,
+                         tol_mlsvd=None, L=None, output_limit=None, profile=False):
+    """
+    Approximate the leading eigenpairs of the active unfolding Gram matrix.
+
+    The algorithm uses a randomized range finder with 10 oversampling vectors and 2 power iterations, followed by the 
+    Rayleigh-Ritz projection. These parameters follow those of the original randomized SVD in Tensor Fox. Every Gram 
+    multiplication processes the sparse fibers in one pass.
+
+    Inputs
+    ------
+    records: structured array or memmap
+        Sparse entries grouped by fiber keys.
+    row_map: 1-D integer array
+        Map from original unfolding rows to active-row indices.
+    nactive: int
+        Number of active unfolding rows.
+    k: int
+        Number of dominant eigenpairs to extract, at most nactive.
+    seed: int
+        Seed for the local Gaussian random number generator.
+    active_rows, dim: array and int or None
+        Optional original row positions and dimension for direct factor construction.
+    tol_mlsvd, L: float and int or None
+        Optional original truncation criterion, applied before constructing eigenvectors.
+    output_limit: int or None
+        Optional explicit truncation of the output factor, without changing the computed spectrum.
+    profile: bool
+        Report the time and resident memory of each out-of-core Gram product.
+
+    Outputs
+    -------
+    eigenvalues: float 1-D array
+        Approximate leading eigenvalues in descending order.
+    vectors: float 2-D array
+        Corresponding orthonormal eigenvectors in active-row coordinates.
+    """
+
+    n_oversamples = 10
+    n_iter = 2
+    width = min(nactive, k + n_oversamples)
+    rng = np.random.default_rng(seed)
+    Q = rng.standard_normal((nactive, width))
+    disk = isinstance(records, np.memmap)
+
+    def gram(X, label):
+        t0 = time.time()
+        Y = crt.gram_active_matmat_csr(records, row_map, X)
+        if profile and disk:
+            print(f"    Implicit Gram product {label}: {time.time()-t0:.3f} seconds | RAM: {aux.memory_usage():.3f} GiB", flush=True)
+        return Y
+
+    for i in range(n_iter):
+        Y = gram(Q, i+1)
+        del Q
+        if disk:
+            Y = np.asfortranarray(Y)
+            Q = gram_lu_basis(Y)
+            del Y
+            Q = np.ascontiguousarray(Q)
+        else:
+            Q, U_lu = lu(Y, permute_l=True, overwrite_a=True)
+            del Y, U_lu
+
+    Y = gram(Q, n_iter+1)
+    del Q
+    Y = np.asfortranarray(Y)
+    if disk:
+        Q = qr_basis(Y, block_size=1000000)
+        del Y
+    else:
+        Q, R_qr = qr(Y, mode='economic', overwrite_a=True)
+        del Y, R_qr
+    Q = np.ascontiguousarray(Q)
+    GQ = gram(Q, n_iter+2)
+    B = Q.T @ GQ
+    del GQ
+    if disk:
+        # Symmetrize in place, using a vector rather than a second square matrix.
+        for j in range(len(B)):
+            values = (B[j, j+1:] + B[j+1:, j])*0.5
+            B[j, j+1:] = values
+            B[j+1:, j] = values
+    else:
+        B = (B + B.T)*0.5
+
+    eigenvalues, V = np.linalg.eigh(B)
+    del B
+    indices = np.argsort(eigenvalues)[::-1][:k]
+    eigenvalues = eigenvalues[indices]
+    if not disk:
+        return eigenvalues, Q @ V[:, indices]
+
+    # Determine the retained eigenvectors before multiplying by Q. The full
+    # randomized subspace and the original truncation criterion are unchanged.
+    if tol_mlsvd is not None:
+        sigma = np.sqrt(np.maximum(eigenvalues, 0.0))
+        _, _, _, retained = clean_compression(np.empty((0, k)), sigma,
+                                               np.empty((k, 0)), tol_mlsvd, L)
+        eigenvalues = eigenvalues[:retained].copy()
+        indices = indices[:retained]
+    if output_limit is not None:
+        indices = indices[:output_limit]
+    V = V[:, indices]
+    if active_rows is None or dim == nactive:
+        return eigenvalues, Q @ V
+
+    # Scatter eigenvectors directly into the final factor, in row blocks.
+    # Inactive rows remain zero. Do not allocate a second complete factor.
+    vectors = np.zeros((dim, len(indices)), dtype=np.float64)
+    block_size = max(1, (8*1024**2)//max(8, 8*len(indices)))
+    for start in range(0, nactive, block_size):
+        stop = min(start+block_size, nactive)
+        vectors[active_rows[start:stop], :] = Q[start:stop, :] @ V
+    return eigenvalues, vectors
+
+
+def mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=None):
+    """
+    Compute a truncated MLSVD of a sparse tensor without explicit unfoldings.
+
+    Each unfolding is compressed using a randomized eigendecomposition of its implicit Gram matrix, restricted to the
+    rows containing entries. In-memory tensors use the grouped sparse multilinear multiplication to compute the core,
+    while memory-mapped tensors use the out-of-core implementation. Fibers are sorted in RAM for ordinary arrays and
+    in temporary disk files for memory-mapped arrays. The compressed core and factor matrices remain in RAM.
+
+    Inputs
+    ------
+    data: 1-D float array or memmap
+        Nonzero tensor values, in the same order as the rows of idxs.
+    idxs: 2-D integer array or memmap
+        Zero-based coordinates of the nonzero entries, in physical mode order.
+    dims: sequence of ints
+        Dimensions of the tensor in logical mode order.
+    R: int
+         Reference rank used to determine the number of singular components computed in each mode. For sparse tensors, 
+         the multilinear rank may exceed R.
+    options: class
+        Options from make_options, including truncation parameters and out_of_core_tempdir for intermediate files.
+    fallback_ranks: list
+         Compression ranks to use when the original MLSVD rank heuristic exceeds the available memory budget. An empty 
+         list means that the original heuristic is used. Ignored when svd_n_components is explicitly specified by the 
+         user.
+    ordering: sequence of ints or None
+        Physical column indices for the logical modes. None means the coordinates already follow the logical mode order.
+
+    Outputs
+    -------
+    S: float ndarray
+        Dense compressed core of the MLSVD.
+    U: list of float 2-D arrays
+        Orthogonal compression matrices in logical mode order.
+    sigmas: list of float 1-D arrays
+        Singular values for compressed modes. Uncompressed modes contain NaNs, since their singular values are not 
+        computed.
+    """
+
+    if ordering is None:
+        ordering = np.arange(len(dims))
+
+    if options.gpu:
+        raise ValueError('Out-of-core MLSVD does not support GPU compression.')
+    
+    L = len(dims)
+    chunk_size = aux.OUT_OF_CORE_CHUNK_SIZE
+    out_of_core = isinstance(data, np.memmap) or isinstance(idxs, np.memmap)
+    profile = options.profile
+
+    if type(options.trunc_dims) == list and len(options.trunc_dims) != L:
+        raise ValueError('trunc_dims must contain one entry per tensor mode.')
+    
+    if len(data) == 0:
+        raise ValueError('Out-of-core MLSVD requires nonzero entries.')
+    
+    tol_mlsvd = options.tol_mlsvd
+    if type(tol_mlsvd) == list:
+        tol_mlsvd = tol_mlsvd[0 if L > 3 else 1]
+
+    U, sigmas = [], []
+    for l in range(L):
+        dim = int(dims[l])
+
+        if options.svd_n_components is None:
+            if len(fallback_ranks) == 0:
+                low_rank = min(R, dim)
+                n_components = max(1, int(max(L, np.log10(dim * dim * L)) * low_rank / 2))
+            else:
+                n_components = fallback_ranks[l]
+        else:
+            n_components = int(options.svd_n_components)
+
+        n_components = min(n_components, dim)
+
+        if n_components < 1:
+            raise ValueError('Out-of-core number of SVD components must be positive.')
+        
+        if options.display != 0 and options.display != 5:
+            print('    Compressing unfolding mode', l+1, '(out-of-core)' if out_of_core else '(in-memory)')
+
+        if profile:
+            start = time.time()
+        if n_components == dim:
+            # The identity basis requires neither sorting nor eigendecomposition.
+            # If explicit truncation was requested, form only its retained columns.
+            retained = dim
+            if out_of_core and type(options.trunc_dims) == list:
+                retained = len(range(dim)[:options.trunc_dims[l]])
+            Ul = np.eye(dim, retained)
+            sigma = np.full(dim, np.nan)
+        else:
+            temporary = tempfile.TemporaryDirectory(dir=options.out_of_core_tempdir, prefix='tensorfox_mlsvd_') if out_of_core else nullcontext()
+            with temporary as directory:
+                if out_of_core:
+                    records = crt.sorted_fibers(data, idxs, l, ordering, directory, profile=profile, dims=dims)
+                else:
+                    records = crt.sorted_fibers_in_memory(data, idxs, l, ordering)
+                try:
+                    if out_of_core:
+                        t0 = time.time()
+                        active_rows = np.flatnonzero(crt.active_fiber_rows_out_of_core(records, dim))
+                        if profile:
+                            print(f"    Active unfolding rows: {time.time()-t0:.3f} seconds | RAM: {aux.memory_usage():.3f} GiB", flush=True)
+                    else:
+                        active_rows = np.flatnonzero(crt.active_fiber_rows(records, dim))
+                    nactive = len(active_rows)
+                    row_map = np.full(dim, -1, dtype=np.int64)
+                    row_map[active_rows] = np.arange(nactive)
+                    n_components_eff = min(n_components, nactive)
+                    if out_of_core:
+                        limit = options.trunc_dims[l] if type(options.trunc_dims) == list else None
+                        eigenvalues, Ul = randomized_gram_eigh(records, row_map, nactive, n_components_eff, seed=l,
+                                                              active_rows=active_rows, dim=dim, tol_mlsvd=tol_mlsvd,
+                                                              L=L, output_limit=limit, profile=profile)
+                        sigma = np.sqrt(np.maximum(eigenvalues, 0.0))
+                    else:
+                        eigenvalues, vectors = randomized_gram_eigh(records, row_map, nactive, n_components_eff, seed=l)
+                        sigma = np.sqrt(np.maximum(eigenvalues, 0.0))
+                        Ul = np.zeros((dim, n_components_eff), dtype=np.float64)
+                        Ul[active_rows, :] = vectors
+                        del vectors
+                        Ul, sigma, _, _ = clean_compression(Ul, sigma, np.empty((len(sigma), 0)), tol_mlsvd, L)
+                    del active_rows, row_map, eigenvalues
+                finally:
+                    if out_of_core:
+                        records._mmap.close()
+                    del records
+
+        U.append(Ul)
+        sigmas.append(sigma)
+        if profile:
+            end = time.time()
+            print(f"MLSVD implicit Gram compression mode {l+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+
+    UT = [u.T for u in U]
+    if out_of_core:
+        if options.display != 0 and options.display != 5:
+            print('    Computing sparse multilinear multiplication (out-of-core)')
+        if profile:
+            start = time.time()
+        S = mlinalg.sparse_multilin_mult_out_of_core(UT, data, idxs, ordering, chunk_size)
+        if profile:
+            end = time.time()
+            print(f"MLSVD sparse multilinear multiplication (out-of-core): {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+    else:
+        # In-memory tensors use grouped contractions without copying already ordered coordinates.
+        if options.display != 0:
+            print('    Computing sparse multilinear multiplication (in-memory)')
+        if profile:
+            start = time.time()
+        if not np.array_equal(ordering, np.arange(L)):
+            idxs = idxs[:, ordering]
+        S = mlinalg.sparse_multilin_mult(UT, data, idxs, dims, profile=profile)
+        if profile:
+            end = time.time()
+            print(f"MLSVD sparse multilinear multiplication (in-memory): {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+
+    return S, U, sigmas
+
+
+def memory_rank_heuristic(dims, R, memory_fraction=0.5):
+    """
+    Estimate the MLSVD core memory usage and determine fallback ranks when the original rank heuristic exceeds the
+    available RAM budget. First reduce the ranks down to min(R, I_l), and then, if necessary, down to 2.
+    Returns an empty list if no fallback is needed.
+    """
+
+    L = len(dims)
+
+    # Estimate the compressed dimension of each mode.
+    k = [min(int(d), max(1, int(max(L, log10(int(d)**2 * L)) * min(R, int(d)) / 2))) for d in dims]
+
+    # Estimate the memory required by the dense compressed core (float64).
+    required_memory = 8 * integer_product(k)
+    required_memory_gib = round(required_memory / 1024**3, 1)
+
+    # Reserve part of the available RAM for intermediate computations.
+    available_memory = psutil.virtual_memory().available * memory_fraction
+
+    # No fallback is needed if the original ranks fit in memory.
+    if required_memory <= available_memory:
+        return [], required_memory_gib
+
+    # First fallback: reduce the ranks down to min(R, I_l).
+    i = 1
+    min_ranks = [min(R, int(d)) for d in dims]
+    while True:
+        ranks = [max(min(R, int(d)), v // 2**i) for v, d in zip(k, dims)]
+        required_memory = 8 * integer_product(ranks)
+
+        if required_memory <= available_memory:
+            return ranks, required_memory_gib
+
+        if ranks == min_ranks:
+            break
+        i += 1
+
+    # Second fallback: reduce the ranks down to 2.
+    i = 1
+    while True:
+        ranks = [max(2, r // 2**i) for r in min_ranks]
+        required_memory = 8 * integer_product(ranks)
+
+        if required_memory <= available_memory:
+            return ranks, required_memory_gib
+
+        if all(r == 2 for r in ranks):
+            required_memory_gib_tmp = round(required_memory / 1024**3, 1)
+            raise MemoryError(f'Insufficient memory to store the MLSVD core with all ranks equal to 2 ({required_memory_gib_tmp} GiB).')
+
+        i += 1
+
+    return [], required_memory_gib

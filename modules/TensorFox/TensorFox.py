@@ -38,9 +38,13 @@ import numpy as np
 from numpy import inf, dot, empty, array, nanargmin, log10, arange, prod, ndarray, uint64, float64
 from numpy.linalg import norm
 import sys
+import os
+import tempfile
 import time
 from copy import deepcopy
 from decimal import Decimal
+from types import SimpleNamespace
+from contextlib import redirect_stdout
 import matplotlib.pyplot as plt
 import numba
 import multiprocessing
@@ -67,7 +71,7 @@ warnings.simplefilter('ignore', category=NumbaPerformanceWarning)
 warnings.simplefilter("ignore", RuntimeWarning)
 
 
-def cpd(T, R, options=False):
+def cpd(T, R, options=None):
     """
     Given a tensor T and a rank R, this function computes an approximated CPD of T with rank r. The factors matrices are
     given in the form of a list [W^(1),...,W^(L)]. They are such that sum_(r=1)^R W[:,r]^(1) ⊗ ... ⊗ W[:,r]^(L) is an
@@ -76,10 +80,64 @@ def cpd(T, R, options=False):
     Inputs
     ------
     T: float array or list
-        Objective tensor in coordinates. If T is a sparse tensor, give it as a list T = [data, idxs, dims], where dims
-        are the dimensions of T (it can be a list, tuple or array). We remark that each idxs[i] is a tuple (or list or
-        array) of the coordinates of T such that T[idxs[i]] = data[i]. If idxs is given as an array, note that each row
-        of idxs is taken as a set of coordinates.
+        Objective tensor of order L. The following input formats are supported:
+
+        - Dense tensor: T is a multidimensional NumPy array containing all entries of the tensor. The dense MLSVD 
+          is used.
+              cpd(T, R, options)
+
+        - Sparse tensor in memory: T = [data, idxs, dims], where data is a 1-D array of nonzero values, idxs is a 
+          2-D array of zero-based integer coordinates with shape (nnz, L), and dims is a list, tuple or array 
+          containing the dimensions of the tensor. Each row idxs[i] contains the coordinates of the entry data[i].
+          The in-memory sparse MLSVD is used.
+              cpd([data, idxs, dims], R, options)
+
+        - Sparse tensor in memory-mapped arrays: same format as above, but data and idxs are opened with mmap_mode='r'.
+          The out-of-core MLSVD is used, allowing tensors larger than RAM to be processed. The same memory-mapped 
+          arrays can be reused for multiple CPD computations.
+              data = np.load('data.npy', mmap_mode='r')
+              idxs = np.load('idxs.npy', mmap_mode='r')
+              cpd([data, idxs, dims], R, options)
+
+        - Sparse tensor in separate binary files: data, idxs and dims are stored in NumPy .npy files following the same 
+          format described above. The files are automatically memory-mapped and the out-of-core MLSVD is used.
+              cpd(['data.npy', 'idxs.npy', 'dims.npy'], R, options)
+
+        - Sparse tensor in separate text files: the data file contains one value per line, the idxs file contains 
+          L zero-based integer coordinates per line, and the dims file contains L whitespace-separated positive 
+          integers. No header is needed. The files are automatically converted to temporary binary files and the 
+          out-of-core MLSVD is used. Text conversion can be time-consuming for large tensors.
+              cpd(['data.txt', 'idxs.txt', 'dims.txt'], R, options)
+
+        - Sparse tensor in a single coordinate-value array: T = [data, dims, flag], where data is a NumPy array with 
+          shape (nnz, L+1). The first L columns contain the coordinates and the last column contains the corresponding 
+          values. Set flag=True for coordinates starting at index 1 and flag=False for coordinates starting at index 0. 
+          The array is quickly converted to the standard sparse format through vectorized array operations and the 
+          in-memory sparse MLSVD is used.
+              cpd([data, dims, True], R, options)
+
+        - Sparse tensor in a single coordinate-value binary file: same coordinate-value format as above, but data is 
+        stored in a NumPy .npy file. The file is automatically converted to the standard sparse format on disk and the 
+        out-of-core MLSVD is used. Binary conversion is considerably faster than text conversion. The flag is the same 
+        as explained above.
+              cpd(['tensor.npy', dims, True], R, options)
+
+        - Sparse tensor in a single coordinate-value text file: same coordinate-value format as above, but each row is 
+          stored as a line of whitespace-separated numbers. This includes the .tns format used by FROSTT, which uses 
+          one-based coordinates. The file is automatically converted to the standard sparse format on disk and the 
+          out-of-core MLSVD is used. For large tensors, conversion may take longer than the CPD itself.
+              cpd(['tensor.tns', dims, True], R, options)
+
+        In all sparse formats, dims can be provided directly as a list, tuple or array, or as a .npy or text file. File 
+        paths can be given as strings or Path objects. Text files are not restricted to any particular filename 
+        extension. In the standard sparse format [data, idxs, dims], binary files, text files and arrays can be 
+        combined. The out-of-core MLSVD is used whenever data or idxs is provided as a file or memory-mapped array. A 
+        memory-mapped coordinate-value array also uses the out-of-core approach.
+
+        Coordinates must be unique and values must be finite. For out-of-core computations, sufficient disk space must 
+        be available for external sorting by fibers and any required file conversion. The dense compressed core and the 
+        compression matrices U must fit in RAM. Temporary files created by the computation are automatically deleted 
+        afterward.
     R: int
         The desired rank of the approximating tensor.
     options: class with the following parameters
@@ -116,7 +174,7 @@ def cpd(T, R, options=False):
             right all the time, the parameter cg_factor comes to the rescue. Finally, the parameter cg_tol, as the name
             suggests, is the tolerance parameter for the cg method. The cg iterations stops when the (absolute) residual
             is less than cg_tol.
-            We remark that it is also possible a list to the parameter innver_method. The list should be a sequence of
+            We remark that it is also possible a list to the parameter inner_method. The list should be a sequence of
             the inner method described here. The the program will use the prescribed sequence given by the user.
         bi_parameters: list
             When computing the CPD with the Tensor Train method, several thir order CPDs must be computed. The first CPD
@@ -126,7 +184,8 @@ def cpd(T, R, options=False):
             The previous parameters are used for the first CPD and the parameters, and the parameters
             bi_parameters=[bi_method, bi_method_maxiter, bi_method_tol] are used for all the remaining CPD. They work
             similarly as the parameters method, maxiter and tol, respectively.
-            Defaults are bi_method='als', bi_maxiter=500, bi_tol=1e-6.
+            Defaults are bi_method='als', bi_maxiter=500, bi_tol=1e-6. Is is also possible to use bi_method='cg', 
+            'cg_static' or 'direct'. In all these cases the method dGN will be called with the requested inner method.
         initialization: string or list
             This function generates a starting point to begin the iterations. There are four options:
                 1) list: the user may give a list with the factor matrices to be used as starting point.
@@ -183,7 +242,7 @@ def cpd(T, R, options=False):
             quality (divergence or local minimum) then all effort is in vain. One work around is to compute several
             CPD'd and keep the best, for third order tensor. The parameter trials defines the maximum number of
             times we repeat the computation of each third order CPD. These trials stops when the relative error is
-            less than 1e-4 or when the maximum number of trials is reached. Default is trials=1.
+            less than 1e-4 or when the maximum number of trials is reached. Default is trials=30.
         display: -2, -1, 0, 1, 2, 3 or 4
             This options is used to control how information about the computations are displayed on the screen. The 
             possible values are -1, 0, 1 (default), 2, 3, 4. Notice that display=3 makes the overall running time large
@@ -202,19 +261,22 @@ def cpd(T, R, options=False):
             Number of Tensor Train CPD cycles. Use only for tensor with order higher than 3. Default is epochs=1.
         gpu: bool
             If True, the program uses GPU to compute the MLSVD. Default is False.
-        mkl_dot: bool
-            For sparse tensors, this options tells the program to perform matrix-matrix multiplication using specific 
-            multithread MKL routines (mkl_sparse_spmm). When mkl_dot=False, the program uses the standard scipy dot
-            function, which is single thread but requires much less memory. Default is True.         
         svd_n_components: int
-            Number of singular values and vectors to extract when computing the randomized SVD. The default is set to
-            None, which means the program will use min(R, dims[l]) for dense tensors and L * min(R, dims[l]) for sparse
-            tensors, where L is the number of dimensions (modes), R is the rank and dims[l] is the l-th dimension of 
-            the tensors. The number of components for each dimension is an upper bound for the dimension of the 
-            compressed tensor. Higher values may lead to better approximations with a cost on computational cost. 
+            Number of singular values and vectors to compute per mode during the randomized SVD. When None (default),
+            both dense and sparse tensors use int(max(L, log10(dims[l]**2 * L)) * min(R, dims[l]) / 2), clipped to the
+            interval [1, dims[l]], where L is the tensor order, R is the requested CP rank, and dims[l] is the mode
+            dimension. This also applies to GPU and out-of-core compression. An explicitly specified value overrides
+            the default heuristic. The subsequent MLSVD truncation may retain fewer components, depending on
+            tol_mlsvd. More components can preserve more information, but increase computational cost and memory use. 
+        out_of_core_tempdir: str or None
+            Directory for external-sort temporary files; it must have ample free disk space.
+            Default is the current working directory.
         conditioning: list
             Save condition numbers of intermediate matrices in the CG method. Only for display = 4 and it is not applied
             to the refine stage, since these are heavy computations.
+        num_threads: int or None
+            Number of threads used by Numba. When None (default), the program uses the logical CPUs - 2 for sparse 
+            tensors and all logical CPUs for dense tensors.
 
     It is not necessary to create 'options' with all parameters described above. Any missing parameter is assigned to
     its default value automatically. For a tutorial about the options, check the Tensor Fox tutorial at
@@ -230,22 +292,60 @@ def cpd(T, R, options=False):
         'final_outputs' contains all these classes.
     """ 
 
-    # INITIAL PREPARATIONS
-
-    # Extract the dimensions and order to generate options, test consistency and check if T is a third order tensor.
-    if type(T) == list:
-        _, _, dims_orig = T
-        numba.set_num_threads(int(0.8 * multiprocessing.cpu_count()))    # if T is sparse, the recommended is to use 80% of the threads
-    else:
-        dims_orig = T.shape
-        numba.set_num_threads(multiprocessing.cpu_count())    # if T is dense, we can use all of the threads
-    L = len(dims_orig)
-    
     # Set options.
     options = make_options(options)
+    profile = options.profile
     method = options.method
     display = options.display
     tol_mlsvd = options.tol_mlsvd
+    num_threads = options.num_threads
+
+    # Coordinate-value input [data, dims, flag] is converted to the standard sparse format.
+    if type(T) == list and len(T) == 3 and isinstance(T[2], (bool, np.bool_)):
+        source = T[0]
+        if isinstance(source, (str, os.PathLike, np.memmap)):
+            tempdir = options.out_of_core_tempdir
+            with tempfile.TemporaryDirectory(dir=tempdir, prefix='tensorfox_text_') as directory:
+                sparse_tensor = None
+                try:
+                    if profile:
+                        start = time.time()
+                    sparse_tensor = load_sparse_coordinate_data(T, directory)
+                    if profile:
+                        end = time.time()
+                        print(f"Sparse format conversion: {round(end - start, 7)} seconds | RAM: {memory_usage():.3f} GiB")
+                    return cpd(sparse_tensor, R, options)
+                finally:
+                    close_owned_maps(sparse_tensor, (0, 1))
+        return cpd(load_sparse_coordinate_data(T), R, options)
+
+    # File-based standard sparse tensors use the existing out-of-core path.
+    if type(T) == list and any(isinstance(item, (str, os.PathLike)) for item in T):
+        tempdir = options.out_of_core_tempdir
+        with tempfile.TemporaryDirectory(dir=tempdir, prefix='tensorfox_text_') as directory:
+            sparse_tensor = None
+            try:
+                if profile:
+                    start = time.time()
+                sparse_tensor = load_sparse_files(T, directory)
+                if profile:
+                    end = time.time()
+                    print(f"Load out-of-core files: {round(end - start, 7)} seconds | RAM: {memory_usage():.3f} GiB")
+                return cpd(sparse_tensor, R, options)
+            finally:
+                close_owned_maps(sparse_tensor, [i for i in (0, 1) if isinstance(T[i], (str, os.PathLike))])
+
+    # INITIAL PREPARATIONS
+
+    # Extract the dimensions, test consistency and check if T is a third order tensor.
+    if type(T) == list:
+        _, _, dims_orig = T
+        numba.set_num_threads(max(1, int(multiprocessing.cpu_count() - 2)) if num_threads is None else num_threads)
+    else:
+        dims_orig = T.shape
+        numba.set_num_threads(multiprocessing.cpu_count() if num_threads is None else num_threads)
+    L = len(dims_orig)
+    
     if type(tol_mlsvd) == list:
         if L > 3:
             tol_mlsvd = tol_mlsvd[0]
@@ -253,40 +353,56 @@ def cpd(T, R, options=False):
             tol_mlsvd = tol_mlsvd[1]
                    
     # Test consistency of dimensions and rank.
+    if profile:
+        start = time.time()
     consistency(R, dims_orig, options)
+    if profile:
+        end = time.time()
+        print(f"CPD consistency check: {round(end - start, 7)} seconds | RAM: {memory_usage():.3f} GiB")
+
+
+    # DGN AND ALS METHODS GO TO ANOTHER FUNCTION
         
     # Verify method.
     if method == 'dGN' or method == 'als':
         factors, output = tricpd(T, R, options)
         return factors, output 
+
+
+    # TTCPD GOES HERE    
         
     # Verify if T is sparse, in which case it will be given as a list with the data.
+    if profile:
+        start = time.time()
     if type(T) == list:
         T_orig = T
         data_orig, idxs_orig, dims_orig = T_orig
-        data_orig = array(data_orig, dtype=float64)
-        idxs_orig = array(idxs_orig, dtype=uint64)
+        out_of_core = isinstance(data_orig, np.memmap) or isinstance(idxs_orig, np.memmap)
+        if not out_of_core:
+            data_orig = array(data_orig, dtype=float64)
+            idxs_orig = array(idxs_orig, dtype=uint64)
         dims_orig = array(dims_orig)
         if display != 0:
-            print('Sparse tensor detected')
-            print('    nnz =', len(data_orig)) 
-            print('    Sparsity level =', round(100*(1 - len(data_orig)/multiply_dims(dims_orig)), 12), '%')
+            sparse_tensor_info(T_orig)
     
     # Change ordering of indexes to speed-up MLSVD.
     T, ordering = sort_dims(T)
     
     if type(T) == list:
-        Tsize = norm(T[0])
+        Tsize = sparse_norm_out_of_core(data_orig, idxs_orig, dims_orig) if out_of_core else norm(T[0])
         dims = T[2]
-        # If T is sparse, we must use the classic method, and tol_mlsvd is set to the default 1e-16 in the case the
-        # user requested -1.
-        if tol_mlsvd < 0:
-            print('Using class MLSVD with tol_mlsvd = 1e-16.')
+        # Compression is mandatory for sparse tensors. If the user requests tol_mlsvd = -1, the tolerance is set to the 
+        # default value of 1e-16.
+        if tol_mlsvd == -1:
+            print('Executing sparse MLSVD with tol_mlsvd = 1e-16.')
             options.tol_mlsvd = 1e-16
             tol_mlsvd = 1e-16
     else:
         Tsize = norm(T)
         dims = T.shape   
+    if profile:
+        end = time.time()
+        print(f"CPD tensor preparation: {round(end - start, 7)} seconds | RAM: {memory_usage():.3f} GiB")
 
     # COMPRESSION STAGE
 
@@ -296,9 +412,9 @@ def cpd(T, R, options=False):
 
     # Compute compressed version of T with the MLSVD. We have that T = (U_1,...,U_L)*S.
     if display > 2 or display < -1:
-        S, U, T1, sigmas, best_error = mlsvd(T, Tsize, R, options)
+        S, U, T1, sigmas, best_error = mlsvd(T, Tsize, R, options, ordering=ordering)
     else: 
-        S, U, T1, sigmas = mlsvd(T, Tsize, R, options)
+        S, U, T1, sigmas, _ = mlsvd(T, Tsize, R, options, ordering=ordering)
 
     if display != 0:
         if prod(array(S.shape) == array(dims)):
@@ -316,6 +432,7 @@ def cpd(T, R, options=False):
         print()
 
     # Increase dimensions if r > min(S.shape).
+    S_for_error = S
     S_orig_dims = S.shape
     if R > min(S_orig_dims):
         inflate_status = True
@@ -331,25 +448,48 @@ def cpd(T, R, options=False):
     factors, outputs = highcpd(S, R, options)
     factors = deflate(factors, S_orig_dims, inflate_status)
 
+    # The projected residual gives the full error without reading the original sparse tensor.
+    if type(T) == list and out_of_core:
+        if profile:
+            start = time.time()
+        core_approx = cpd2tens(factors)
+        rel_error_core = np.sqrt(max(0.0, Tsize**2 - np.linalg.norm(S_for_error)**2 + np.linalg.norm(S_for_error - core_approx)**2))/Tsize
+        if profile:
+            end = time.time()
+            print(f"CPD projected residual: {round(end - start, 7)} seconds | RAM: {memory_usage():.3f} GiB")
+
     # Use the orthogonal transformations to work in the original space.
-    for l in range(L):
-        factors[l] = dot(U[l], factors[l])
+    if profile:
+        start = time.time()
+    if U is not None:
+        for l in range(L):
+            factors[l] = dot(U[l], factors[l])
+    if profile:
+        end = time.time()
+        print(f"CPD factor decompression: {round(end - start, 7)} seconds | RAM: {memory_usage():.3f} GiB")
     
     # FINAL WORKS
 
     # Compute error.
-    if type(T1) == ndarray:
-        T1_approx = empty(T1.shape)
-        T1_approx = cpd2unfold1(T1_approx, factors)
-        rel_error = fastnorm(T1, T1_approx)/Tsize
+    if profile:
+        start = time.time()
+    if U is None or type(T1) == ndarray:
+        if U is None:
+            rel_error = dense_cpd_error(T, factors)/Tsize
+        else:
+            T1_approx = empty(T1.shape)
+            T1_approx = cpd2unfold1(T1_approx, factors)
+            rel_error = fastnorm(T1, T1_approx)/Tsize
 
         # Go back to the original dimension ordering.
         factors = unsort_dims(factors, ordering)
-
     else:
         # Go back to the original dimension ordering (sparse case).
         factors = unsort_dims(factors, ordering)
-        rel_error = sparse_fastnorm(data_orig, idxs_orig, dims_orig, factors)/Tsize
+        rel_error = rel_error_core if out_of_core else sparse_cpd_error(data_orig, idxs_orig, dims_orig, Tsize, factors)
+    if profile:
+        end = time.time()
+        print(f"CPD final error: {round(end - start, 7)} seconds | RAM: {memory_usage():.3f} GiB")
 
     num_steps = 0
     for output in outputs:
@@ -385,9 +525,15 @@ def highcpd(T, R, options):
     max_trials = options.trials
     options.refine = False
     epochs = options.epochs
+    profile = options.profile
 
     # Compute cores of the tensor train of T.
+    if profile:
+        start = time.time()
     G = cpdtt(T, R)
+    if profile:
+        end = time.time()
+        print(f"Tensor train SVD: {round(end - start, 7)} seconds | RAM: {memory_usage():.3f} GiB")
     if display > 2 or display < -1:
         print('===============================================================================================')
         print('SVD Tensor train error = ', tt_error(T, G, dims, L))
@@ -403,13 +549,18 @@ def highcpd(T, R, options):
     # Compute of factors of T.
 
     # First factor
+    if profile:
+        start = time.time()
     factors = [dot(G[0], cpd_list[0][0])]
     # Factors 2 to L-2.
     for l in range(0, L-2):
-        factors.append(cpd_list[l][1])
+        factors.append(cpd_list[l][1].copy())
     B = dot(G[-1].T, best_Z)
     factors.append(B)
     factors = equalize(factors, R)
+    if profile:
+        end = time.time()
+        print(f"Tensor train factor assembly: {round(end - start, 7)} seconds | RAM: {memory_usage():.3f} GiB")
 
     if display > 2 or display < -1:
         G_approx = [G[0]]
@@ -475,39 +626,46 @@ def tricpd(T, R, options):
     display = options.display
     tol_mlsvd = options.tol_mlsvd
     method = options.method
+    profile = options.profile
     if type(tol_mlsvd) == list:
-        tol_mlsvd = tol_mlsvd[0]
+        tol_mlsvd = tol_mlsvd[0 if L > 3 else 1]
         
     # Verify if T is sparse, in which case it will be given as a list with the data.
+    if profile:
+        start = time.time()
     if type(T) == list:
         T_orig = T
         data_orig, idxs_orig, dims_orig = T_orig
-        data_orig = array(data_orig, dtype=float64)
-        idxs_orig = array(idxs_orig, dtype=uint64)
+        out_of_core = isinstance(data_orig, np.memmap) or isinstance(idxs_orig, np.memmap)
+        if not out_of_core:
+            data_orig = array(data_orig, dtype=float64)
+            idxs_orig = array(idxs_orig, dtype=uint64)
         dims_orig = array(dims_orig)
         if display != 0:
-            print('Sparse tensor detected')
-            print('    nnz =', len(data_orig)) 
-            print('    Sparsity level =', round(100*(1 - len(data_orig)/multiply_dims(dims_orig)), 12), '%')
+            sparse_tensor_info(T_orig)
     
     # Change ordering of indexes to speed-up MLSVD.
     T, ordering = sort_dims(T)     
 
     if type(T) == list:
-        Tsize = norm(T[0])
+        Tsize = sparse_norm_out_of_core(data_orig, idxs_orig, dims_orig) if out_of_core else norm(T[0])
         dims = T[2]
-        # If T is sparse, we must use the classic method, and tol_mlsvd is set to the default 1e-16 in the case the
-        # user requested -1.
-        if tol_mlsvd < 0:
-            print('Using class MLSVD with tol_mlsvd = 1e-16.')
-            tol_mlsvd = 1e-16
-            if type(tol_mlsvd) == list:
-                options.tol_mlsvd[0] = 1e-16
+        # Compression is mandatory for sparse tensors. If the user requests tol_mlsvd = -1, the tolerance is set to the 
+        # default value of 1e-16.
+        if tol_mlsvd == -1:
+            print('Executing sparse MLSVD with tol_mlsvd = 1e-16.')
+            if type(options.tol_mlsvd) == list:
+                options.tol_mlsvd = options.tol_mlsvd.copy()
+                options.tol_mlsvd[0 if L > 3 else 1] = 1e-16
             else:
                 options.tol_mlsvd = 1e-16
+            tol_mlsvd = 1e-16
     else:
         Tsize = norm(T)
         dims = T.shape  
+    if profile:
+        end = time.time()
+        print(f"CPD tensor preparation: {round(end - start, 7)} seconds | RAM: {memory_usage():.3f} GiB")
     
     # COMPRESSION STAGE
     
@@ -517,13 +675,13 @@ def tricpd(T, R, options):
     
     # Compute compressed version of T with the MLSVD. We have that T = (U_1, ..., U_L)*S.
     if display > 2 or display < -1:
-        S, U, T1, sigmas, best_error = mlsvd(T, Tsize, R, options)
+        S, U, T1, sigmas, best_error = mlsvd(T, Tsize, R, options, ordering=ordering)
     else:
-        S, U, T1, sigmas = mlsvd(T, Tsize, R, options)
+        S, U, T1, sigmas, _ = mlsvd(T, Tsize, R, options, ordering=ordering)
     dims_cmpr = S.shape
 
     # When the tensor is symmetric we want S to have equal dimensions. 
-    if symm:
+    if symm and U is not None:
         R_min = min(dims_cmpr)
         dims_cmpr = [R_min for l in range(L)]
         dims_cmpr_slices = tuple(slice(R_min) for l in range(L))
@@ -548,9 +706,9 @@ def tricpd(T, R, options):
         
     # Generate initial to start d
     if display > 2 or display < -1:
-        init_factors, init_error = starting_point(T, Tsize, S, U, R, ordering, options)
+        init_factors, init_error = starting_point(T, Tsize, S, U, R, ordering, options, out_of_core=type(T) == list and out_of_core)
     else:  
-        init_factors = starting_point(T, Tsize, S, U, R, ordering, options)
+        init_factors = starting_point(T, Tsize, S, U, R, ordering, options, out_of_core=type(T) == list and out_of_core)
     
     if display > 0:
         print('-----------------------------------------------------------------------------------------------')        
@@ -573,11 +731,26 @@ def tricpd(T, R, options):
             als(S, init_factors, R, options)
     else:
         factors, step_sizes_main, errors_main, improv_main, gradients_main, stop_main = \
-            dGN(S, init_factors, R, options)
+            dGN(S, deepcopy(init_factors), R, options)
+
+    if type(T) == list and out_of_core:
+        if profile:
+            start = time.time()
+        core_approx = cpd2tens(factors)
+        rel_error_core = np.sqrt(max(0.0, Tsize**2 - np.linalg.norm(S)**2 + np.linalg.norm(S - core_approx)**2))/Tsize
+        if profile:
+            end = time.time()
+            print(f"CPD projected residual: {round(end - start, 7)} seconds | RAM: {memory_usage():.3f} GiB")
 
     # Use the orthogonal transformations to work in the original space.
-    for l in range(L):
-        factors[l] = dot(U[l], factors[l])
+    if profile:
+        start = time.time()
+    if U is not None:
+        for l in range(L):
+            factors[l] = dot(U[l], factors[l])
+    if profile:
+        end = time.time()
+        print(f"CPD factor decompression: {round(end - start, 7)} seconds | RAM: {memory_usage():.3f} GiB")
     
     # REFINEMENT STAGE
 
@@ -593,9 +766,12 @@ def tricpd(T, R, options):
             print('Computing refinement of solution') 
      
         if display > 2:
-            T1_approx = empty(T1.shape)
-            T1_approx = cpd2unfold1(T1_approx, factors)
-            init_error = fastnorm(T1, T1_approx)/Tsize
+            if U is None:
+                init_error = dense_cpd_error(T, factors)/Tsize
+            else:
+                T1_approx = empty(T1.shape)
+                T1_approx = cpd2unfold1(T1_approx, factors)
+                init_error = fastnorm(T1, T1_approx)/Tsize
             print('    Initial guess relative error = {:5e}'.format(init_error))
 
         if display > 0:
@@ -607,7 +783,7 @@ def tricpd(T, R, options):
                 als(T, factors, R, options)
         else:
             factors, step_sizes_refine, errors_refine, improv_refine, gradients_refine, stop_refine = \
-                dGN(T, factors, R, options)
+                dGN(T, deepcopy(factors), R, options)
 
     else:
         step_sizes_refine = array([0])
@@ -619,9 +795,11 @@ def tricpd(T, R, options):
     # FINAL WORKS
 
     # Compute error.
-    if type(T1) == ndarray:
-        T1_approx = empty(T1.shape)
-        T1_approx = cpd2unfold1(T1_approx, factors)
+    if profile:
+        start = time.time()
+    if U is None or type(T1) == ndarray:
+        rel_error = dense_cpd_error(T, factors)/Tsize if U is None and not refine else None
+        T1_approx = None if U is None else cpd2unfold1(empty(T1.shape), factors)
 
         # Go back to the original dimension ordering.
         factors = unsort_dims(factors, ordering)
@@ -632,8 +810,8 @@ def tricpd(T, R, options):
                                  errors_main, errors_refine,
                                  improv_main, improv_refine,
                                  gradients_main, gradients_refine,
-                                 stop_main, stop_refine,
-                                 options)
+                                 stop_main, stop_refine, init_factors,
+                                 options, relative_error=rel_error)
     else:
         # Go back to the original dimension ordering (sparse case).
         factors = unsort_dims(factors, ordering)
@@ -644,8 +822,11 @@ def tricpd(T, R, options):
                                  errors_main, errors_refine,
                                  improv_main, improv_refine,
                                  gradients_main, gradients_refine,
-                                 stop_main, stop_refine,
-                                 options)
+                                 stop_main, stop_refine, init_factors,
+                                 options, relative_error=rel_error_core if out_of_core else None)
+    if profile:
+        end = time.time()
+        print(f"CPD final error and output: {round(end - start, 7)} seconds | RAM: {memory_usage():.3f} GiB")
 
     if display > 0:
         print('===============================================================================================')
@@ -676,6 +857,7 @@ def bicpd(T, R, fixed_factor, options):
     display = options.display
     tol_mlsvd = options.tol_mlsvd
     bi_method = options.bi_method_parameters[0]
+    profile = options.profile
     if type(tol_mlsvd) == list:
         tol_mlsvd = tol_mlsvd[1]
 
@@ -685,7 +867,12 @@ def bicpd(T, R, fixed_factor, options):
     ordering = [0, 1, 2]
                            
     # Test consistency of dimensions and rank.
+    if profile:
+        start = time.time()
     consistency(R, (m, n, p), options)
+    if profile:
+        end = time.time()
+        print(f"CPD consistency check: {round(end - start, 7)} seconds | RAM: {memory_usage():.3f} GiB")
     
     # COMPRESSION STAGE
     
@@ -697,12 +884,13 @@ def bicpd(T, R, fixed_factor, options):
     if display > 2 or display < -1:
         S, U, T1, sigmas, best_error = mlsvd(T, Tsize, R, options)
     else:
-        S, U, T1, sigmas = mlsvd(T, Tsize, R, options)
+        S, U, T1, sigmas, _ = mlsvd(T, Tsize, R, options)
     R1, R2, R3 = S.shape
-    U1, U2, U3 = U
+    if U is not None:
+        U1, U2, U3 = U
 
     # When the tensor is symmetric we want S to have equal dimensions. 
-    if symm:
+    if symm and U is not None:
         R_min = min(R1, R2, R3)
         R1, R2, R3 = R_min, R_min, R_min
         S = S[:R_min, :R_min, :R_min]
@@ -729,16 +917,17 @@ def bicpd(T, R, fixed_factor, options):
         [X, Y, Z], init_error = starting_point(T, Tsize, S, U, R, ordering, options)
     else:  
         [X, Y, Z] = starting_point(T, Tsize, S, U, R, ordering, options)
+    init_factors = deepcopy([X, Y, Z])
 
     # Discard the factor computed in start_point and use the previous one. Then project it on the compressed space.
     if fixed_factor[1] == 0:
-        X = dot(U1.T, fixed_factor[0])
+        X = fixed_factor[0].copy() if U is None else dot(U1.T, fixed_factor[0])
         X = [X, 0]
     elif fixed_factor[1] == 1:
-        Y = dot(U2.T, fixed_factor[0])
+        Y = fixed_factor[0].copy() if U is None else dot(U2.T, fixed_factor[0])
         Y = [Y, 1]
     elif fixed_factor[1] == 2:
-        Z = dot(U3.T, fixed_factor[0])
+        Z = fixed_factor[0].copy() if U is None else dot(U3.T, fixed_factor[0])
         Z = [Z, 2]
     
     if display > 0:
@@ -749,13 +938,15 @@ def bicpd(T, R, fixed_factor, options):
             print('Type of initialization: fixed +', initialization)
         if display > 2:
             if fixed_factor[1] == 0:
-                S_init = cpd2tens([X[0], Y, Z])
+                temp_factors = [X[0], Y, Z]
             elif fixed_factor[1] == 1:
-                S_init = cpd2tens([X, Y[0], Z])
+                temp_factors = [X, Y[0], Z]
             elif fixed_factor[1] == 2:
-                S_init = cpd2tens([X, Y, Z[0]])
-            S1_init = unfold(S_init, 1)
-            init_error = compute_error(T, Tsize, S1_init, [U1, U2, U3], (R1, R2, R3))
+                temp_factors = [X, Y, Z[0]]
+            if U is None:
+                init_error = dense_cpd_error(T, temp_factors)/Tsize
+            else:
+                init_error = compute_error(T, Tsize, cpd2tens(temp_factors), [U1, U2, U3], (R1, R2, R3), use_multilin_mult=True)
             print('    Initial guess relative error = {:5e}'.format(init_error))
     
     # DAMPED GAUSS-NEWTON STAGE 
@@ -767,33 +958,42 @@ def bicpd(T, R, fixed_factor, options):
     # Compute the approximated tensor in coordinates with dGN or ALS. 
     if bi_method == 'als':
         factors, step_sizes_main, errors_main, improv_main, gradients_main, stop_main = \
-            als(S, [X, Y, Z], R, options)
+            als(S, [X, Y, Z], R, options, is_bicpd=True)
     else:
         factors, step_sizes_main, errors_main, improv_main, gradients_main, stop_main = \
-            dGN(S, [X, Y, Z], R, options)
+            dGN(S, deepcopy([X, Y, Z]), R, options)
     X, Y, Z = factors
  
     # FINAL WORKS
     
     # Use the orthogonal transformations to obtain the CPD of T.
-    if fixed_factor[1] == 0:               
-        Y = dot(U2, Y)
-        Z = dot(U3, Z)
-    elif fixed_factor[1] == 1:               
-        X = dot(U1, X)
-        Z = dot(U3, Z)
-    elif fixed_factor[1] == 2:               
-        X = dot(U1, X)
-        Y = dot(U2, Y)
+    if profile:
+        start = time.time()
+    if U is not None:
+        if fixed_factor[1] == 0:               
+            Y = dot(U2, Y)
+            Z = dot(U3, Z)
+        elif fixed_factor[1] == 1:               
+            X = dot(U1, X)
+            Z = dot(U3, Z)
+        elif fixed_factor[1] == 2:               
+            X = dot(U1, X)
+            Y = dot(U2, Y)
+    if profile:
+        end = time.time()
+        print(f"CPD factor decompression: {round(end - start, 7)} seconds | RAM: {memory_usage():.3f} GiB")
 
     # Compute error.
-    T1_approx = empty(T1.shape)
+    if profile:
+        start = time.time()
     if fixed_factor[1] == 0:
-        T1_approx = cpd2unfold1(T1_approx, [fixed_factor[0], Y, Z])
+        temp_factors = [fixed_factor[0], Y, Z]
     elif fixed_factor[1] == 1:
-        T1_approx = cpd2unfold1(T1_approx, [X, fixed_factor[0], Z])
+        temp_factors = [X, fixed_factor[0], Z]
     elif fixed_factor[1] == 2:
-        T1_approx = cpd2unfold1(T1_approx, [X, Y, fixed_factor[0]])
+        temp_factors = [X, Y, fixed_factor[0]]
+    rel_error = dense_cpd_error(T, temp_factors)/Tsize if U is None and not refine else None
+    T1_approx = None if U is None else cpd2unfold1(empty(T1.shape), temp_factors)
     
     # Save and display final information.
     step_sizes_refine = array([0])
@@ -806,8 +1006,11 @@ def bicpd(T, R, fixed_factor, options):
                              errors_main, errors_refine,
                              improv_main, improv_refine,
                              gradients_main, gradients_refine,
-                             stop_main, stop_refine,
-                             options)
+                             stop_main, stop_refine, init_factors,
+                             options, relative_error=rel_error)
+    if profile:
+        end = time.time()
+        print(f"CPD final error and output: {round(end - start, 7)} seconds | RAM: {memory_usage():.3f} GiB")
 
     if display > 0:
         print('===============================================================================================')
@@ -823,7 +1026,7 @@ def bicpd(T, R, fixed_factor, options):
     return X, Y, Z, output
            
 
-def rank(T, options=False, plot=True, trials=3):
+def find_rank(T, options=None, plot=True, trials=3, step=1, tol=1e-14):
     """
     This function computes several approximations of T for r = 1...max rank. These computations will be used to
     determine the (most probable) rank of T. The function also returns an array `errors_per_rank` with the relative
@@ -841,20 +1044,22 @@ def rank(T, options=False, plot=True, trials=3):
         If True (default), the program creates a plot with the relation between the error and rank.
     trial: int
         Number of times the program will compute a CPD for the same rank. The idea is to retain only the best one.
+    step: int
+        Size of the step/jump between two consecutive ranks to test.
+    tol: float
+        Main tolerance for the relative error.
             
     Outputs
     -------
     final_rank: int
-        The computed rank of T.
-    errors_per_rank: float 1-D array
-        The error |T - T_approx| computed for each rank.    
+        The best computed rank of T.
+    errors_per_rank: float 1D array
+        The error |T - T_approx|/|T| computed for each rank.    
     """
     
     # Verify if T is sparse, in which case it will be given as a list with the data.
     if type(T) == list:
         data, idxs, dims = T
-        data = array(data, dtype=float64)
-        idxs = array(idxs, dtype=uint64)
         dims = array(dims)
     else:
         dims = T.shape
@@ -867,33 +1072,31 @@ def rank(T, options=False, plot=True, trials=3):
     
     if L > 3:
         if options.method == 'dGN':
-            Rmin = 1
             sorted_dims = sort(array(dims))
             Rmax = multiply_dims(sorted_dims[1:])
         else:
-            Rmin, Rmax = 2, np.min(dims)
+            Rmax = np.min(dims)
     else:
         m, n, p = dims
-        Rmin, Rmax = 1, min(m*n, m*p, n*p) 
+        Rmax = min(m*n, m*p, n*p) 
+    Rmin = 1
+    rel_error = np.nan
         
     # error_per_rank saves the relative error of the CPD for each rank r.
-    error_per_rank = empty(Rmax)
+    error_per_rank = np.full(Rmax, np.nan, dtype=np.float64)
     
     print('Start searching for rank')
     print('Stops at R =', Rmax, ' or less')
     print('-----------------------------')
 
-    for r in range(1, Rmax+1):  
-        s = "Testing R = " + str(r)
+    for r in range(Rmin, Rmax+1, step):  
+        s = f"Testing R = {r} (previous error = {rel_error})"
         sys.stdout.write('\r'+s)
     
         best_error = inf
         for t in range(trials):
-            if L > 3 and r == 1:
-                rel_error = 1
-            else:
-                factors, outputs = cpd(T, r, options)
-                rel_error = outputs.rel_error
+            factors, outputs = cpd(T, r, options)
+            rel_error = outputs.rel_error
             if rel_error < best_error:
                 best_error = rel_error
     
@@ -903,30 +1106,35 @@ def rank(T, options=False, plot=True, trials=3):
         # STOPPING CONDITIONS
         
         # Error small enough.
-        if best_error < 1e-14:
+        if best_error < tol:
             final_rank = r
-            final_error = error_per_rank[r-1]
+            final_error = best_error
             break
+
         # Difference between errors small enough.
-        if r > Rmin:
-            if np.abs(error_per_rank[r-1] - error_per_rank[r-2]) < 1e-5:
+        if r >= Rmin + step:
+            if np.abs(error_per_rank[r-1] - error_per_rank[r-step-1]) < min(1e-5, tol * 1e6):
                 if best_error < 0.5:
                     final_rank = nanargmin(error_per_rank[0:r])+1
                     final_error = error_per_rank[final_rank-1]
                     break
+
         # Error decreased orders of magnitude abruptly.
-        if r > 2:
-            previous_diff = np.abs(error_per_rank[r-2] - error_per_rank[r-3])
-            current_diff = np.abs(error_per_rank[r-1] - error_per_rank[r-2])
-            if previous_diff / current_diff > 100:
+        if r >= Rmin + 2*step:
+            previous_diff = np.abs(error_per_rank[r-step-1] - error_per_rank[r-2*step-1])
+            current_diff = np.abs(error_per_rank[r-1] - error_per_rank[r-step-1])
+            if previous_diff > 100*current_diff:
                 if best_error < 0.5:
-                    final_rank = r-1
-                    final_error = error_per_rank[r-2]
+                    final_rank = r-step
+                    final_error = error_per_rank[final_rank-1]
                     break
     
     # SAVE LAST INFORMATION
     
     error_per_rank = error_per_rank[0:r]
+    mask = ~np.isnan(error_per_rank)
+    x_to_plot = np.arange(1, r+1)[mask]
+    arr_to_plot = error_per_rank[mask]
             
     # DISPLAY AND PLOT ALL RESULTS
     try:
@@ -940,12 +1148,12 @@ def rank(T, options=False, plot=True, trials=3):
     
     if plot:
         plt.figure(figsize=[14, 4])
-        plt.plot(range(1, r+1), error_per_rank, color='blue')
-        plt.plot(range(1, r+1), error_per_rank, 's', color='blue')
+        plt.plot(x_to_plot, arr_to_plot, '-s', color='blue')
         plt.plot(final_rank, final_error, marker='s', color='red')
         plt.xlabel('Rank')
         plt.ylabel('Relative error')
-        plt.yscale('log')
+        if final_error > 0:
+            plt.yscale('log')
         if r > 20:
             plt.xticks(range(1, r+1, int((r+1)/20)))
         else:
@@ -956,7 +1164,200 @@ def rank(T, options=False, plot=True, trials=3):
     return int(final_rank), error_per_rank
 
 
-def stats(T, R, options=False, num_samples=100):
+def find_mlsvd(T, options=None, plot=True, trials=3, step=1, tol=1e-14):
+    """
+    This function computes several approximations for the MLSVD of T for svd_n_components = 1...max rank. These
+    computations will be used to determine the (most probable) multilinear rank of T. The function also returns the
+    decomposition associated with the selected svd_n_components.
+
+    Inputs
+    ------
+    T: float array or list
+    options: class or bool
+        The user can give the options to the cpd function if necessary.
+    plot: bool
+        If True (default), the program creates a plot with the relation between the error and rank.
+    trials: int
+        Number of times the program will compute an MLSVD for the same rank. The idea is to retain only the best one.
+    step: int
+        Size of the step/jump between two consecutive ranks to test.
+    tol: float
+        Main tolerance for the relative error.
+
+    Outputs
+    -------
+    int(final_svd_n_components), error_per_svd_n_components, S, U, sigmas, ordering
+    final_svd_n_components: int
+        The selected svd_n_components associated to T.
+    error_per_svd_n_components: float 1-D array
+        The error |T - (U_1, ..., U_L)*S|/|T| computed for each svd_n_components.
+    S: array
+        The best core tensor computed for the selected svd_n_components.
+    U: arrays
+        The unitary arrays of the decomposition associated to S.
+    sigmas: list of float 1-D arrays
+        List with arrays of the sigmas associated to S.
+    ordering: list of ints
+        Since the MLSVD may change the index ordering, this list is necessary to retrieve the original ordering.
+    """
+
+    # Verify if T is sparse, in which case it will be given as a list with the data.
+    if type(T) == list:
+        data, idxs, dims = T
+        dims = array(dims)
+    else:
+        dims = T.shape
+    L = len(dims)
+
+    # Compute the Frobenius norm of T.
+    if type(T) == list:
+        if isinstance(data, np.memmap):
+            Tsize = sparse_norm_out_of_core(data, idxs, dims)
+        else:
+            Tsize = norm(data)
+    else:
+        Tsize = norm(T)
+
+    # Change ordering of indexes to speed-up MLSVD.
+    T_sorted, ordering = sort_dims(T)
+
+    # Set options.
+    options = make_options(options)
+    options.display = 5
+
+    # START THE PROCESS OF FINDING THE MLSVD.
+
+    if L > 3:
+        sorted_dims = sort(array(dims))
+        Rmax = multiply_dims(sorted_dims[1:])
+    else:
+        m, n, p = dims
+        Rmax = min(m*n, m*p, n*p)
+
+    Rmin = 1
+    rel_error = np.nan
+    S = np.zeros([])
+    best_mlsvd = None
+    previous_mlsvd = None
+    best_error_so_far = inf
+    final_svd_n_components = None
+
+    # error_per_svd_n_components saves the relative error of the MLSVD for each svd_n_components.
+    error_per_svd_n_components = []
+
+    print('Start searching for MLSVD')
+    print('Stops at svd_n_components =', Rmax, ' or less')
+    print('-----------------------------------------')
+
+    for r in range(Rmin, Rmax+1, step):
+        svd_n_components = r
+        options.svd_n_components = svd_n_components
+        s = f"Testing svd_n_components = {svd_n_components} (previous shape = {S.shape}    previous error = {rel_error})"
+        sys.stdout.write('\r'+s)
+
+        best_error = inf
+        best_S, best_U, best_sigmas = None, None, None
+
+        for t in range(trials):
+            S, U, T1, sigmas = None, None, None, None
+            S, U, T1, sigmas, rel_error = mlsvd(T_sorted, Tsize, 0, options, ordering=ordering)
+
+            if np.isfinite(rel_error) and rel_error < best_error:
+                best_error = rel_error
+                best_S = S
+                best_U = U
+                best_sigmas = sigmas
+
+        # Save the best decomposition found so far.
+        if best_error < best_error_so_far:
+            best_error_so_far = best_error
+            best_mlsvd = (best_S, best_U, best_sigmas)
+
+        # Save relative error of this approximation.
+        if not np.isfinite(best_error):
+            best_error = np.nan
+
+        error_per_svd_n_components.extend([np.nan]*(r-1-len(error_per_svd_n_components)))
+        error_per_svd_n_components.append(best_error)
+
+        # STOPPING CONDITIONS.
+
+        # Error small enough.
+        if best_error < tol:
+            final_svd_n_components = r
+            final_error = best_error
+            final_S = best_S
+            final_U = best_U
+            final_sigmas = best_sigmas
+            break
+
+        # Difference between errors small enough.
+        if r >= Rmin + step:
+            if np.abs(error_per_svd_n_components[r-1] - error_per_svd_n_components[r-step-1]) < min(1e-5, tol * 1e6):
+                if best_error < 0.5:
+                    final_svd_n_components = nanargmin(error_per_svd_n_components[0:r])+1
+                    final_error = error_per_svd_n_components[final_svd_n_components-1]
+                    final_S, final_U, final_sigmas = best_mlsvd
+                    break
+
+        # Error decreased orders of magnitude abruptly.
+        if r >= Rmin + 2*step:
+            previous_diff = np.abs(error_per_svd_n_components[r-step-1] - error_per_svd_n_components[r-2*step-1])
+            current_diff = np.abs(error_per_svd_n_components[r-1] - error_per_svd_n_components[r-step-1])
+            if previous_diff > 100*current_diff:
+                if best_error < 0.5:
+                    final_svd_n_components = r-step
+                    final_error = error_per_svd_n_components[final_svd_n_components-1]
+                    final_S, final_U, final_sigmas = previous_mlsvd
+                    break
+
+        # Save the best decomposition associated with the current svd_n_components.
+        previous_mlsvd = (best_S, best_U, best_sigmas)
+
+    # SAVE LAST INFORMATION.
+
+    if best_mlsvd is None:
+        raise ValueError('No valid MLSVD was found.')
+
+    if final_svd_n_components is None:
+        final_svd_n_components = nanargmin(error_per_svd_n_components)+1
+        final_error = error_per_svd_n_components[final_svd_n_components-1]
+        final_S, final_U, final_sigmas = best_mlsvd
+
+    # Release decompositions that are no longer needed.
+    del S, U, T1, sigmas
+    del best_S, best_U, best_sigmas
+    del best_mlsvd, previous_mlsvd
+
+    error_per_svd_n_components = np.array(error_per_svd_n_components)
+    mask = ~np.isnan(error_per_svd_n_components)
+    x_to_plot = np.arange(1, r+1)[mask]
+    arr_to_plot = error_per_svd_n_components[mask]
+
+    # DISPLAY AND PLOT ALL RESULTS.
+
+    print('\nsvd_n_components(T) =', final_svd_n_components)
+    print('|T - T_approx|/|T| =', final_error)
+
+    if plot:
+        plt.figure(figsize=[14, 4])
+        plt.plot(x_to_plot, arr_to_plot, '-s', color='blue')
+        plt.plot(final_svd_n_components, final_error, marker='s', color='red')
+        plt.xlabel('svd_n_components')
+        plt.ylabel('Relative error')
+        if final_error > 0:
+            plt.yscale('log')
+        if r > 20:
+            plt.xticks(range(1, r+1, int((r+1)/20)))
+        else:
+            plt.xticks(range(1, r+1))
+        plt.grid()
+        plt.show()
+
+    return int(final_svd_n_components), error_per_svd_n_components, final_S, final_U, final_sigmas, ordering
+
+
+def stats(T, R, options=None, num_samples=100):
     """
     This function makes several calls of the Gauss-Newton function with random initial points. Each call turns into a 
     sample to recorded so we can make statistics estimate. By default this functions takes 100 samples to analyze. The
@@ -975,7 +1376,7 @@ def stats(T, R, options=False, num_samples=100):
     options: class or bool
         The user can give the options to the cpd function if necessary.
     num_samples: int
-        Total of CPD's we want to compute to make statistics. Default is 100.
+        Total of CPDs we want to compute to make statistics. Default is 100.
         
     Outputs
     -------
@@ -986,8 +1387,6 @@ def stats(T, R, options=False, num_samples=100):
     # Verify if T is sparse, in which case it will be given as a list with the data.
     if type(T) == list:
         data, idxs, dims = T
-        data = array(data, dtype=float64)
-        idxs = array(idxs, dtype=uint64)
         dims = array(dims)
     else:
         dims = T.shape
@@ -1072,7 +1471,7 @@ def cpdtt(T, R):
     return G
 
 
-def foxit(T, R, options=False, bestof=1):
+def foxit(T, R, options=None, bestof=1):
     """
     This is a special function made for the convenience of the user, i.e., this function makes the following:
         1) computes the desired CPD with the requested options
@@ -1080,15 +1479,13 @@ def foxit(T, R, options=False, bestof=1):
         3) prints the parameters used
         4) plots the evolution of the step sizes, errors, improvements and gradients
 
-    Additionally, the extra option 'bestof' tells the program to compute a certain number of CPD's and retain only the
+    Additionally, the extra option 'bestof' tells the program to compute a certain number of CPDs and retain only the
     best one.
     """
 
     best_error = inf
     if type(T) == list:
         data, idxs, dims = T
-        data = array(data, dtype=float64)
-        idxs = array(idxs, dtype=uint64)
         dims = array(dims)
     else:
         dims = T.shape
@@ -1192,3 +1589,113 @@ def foxit(T, R, options=False, bestof=1):
         plt.show()
 
     return best_factors, best_outputs
+
+
+def warmup(L):
+    """
+    Compile the CPD routines used by Tensor Fox with small inputs. L can be an integer or a list of integers between 3 
+    and 12. 
+    """
+
+    orders = [L] if isinstance(L, (int, np.integer)) else L
+    if not isinstance(orders, list) or not orders or any(
+            not isinstance(l, (int, np.integer)) or isinstance(l, (bool, np.bool_))
+            or not 3 <= l <= 12 for l in orders):
+        raise ValueError('L must be an integer or a nonempty list of integers between 3 and 12.')
+    orders = list(dict.fromkeys(map(int, orders)))
+    layouts = ('C', 'F', 'A')
+    float_types = (np.float64, np.float32)
+    index_types = (np.int64, np.uint64, np.int32, np.uint32)
+
+    def small(shape, layout='C', dtype=np.float64, readonly=False):
+        # A strided view with the same shape as its contiguous counterparts.
+        if layout == 'A':
+            a = np.ones(shape[:-1] + (2*shape[-1],), dtype=dtype)[..., ::2]
+        else:
+            a = np.ones(shape, dtype=dtype, order=layout)
+        if readonly:
+            a.flags.writeable = False
+        return a
+
+    def advance(n=1):
+        nonlocal done, percent
+        done += n
+        new_percent = 100*done//total
+        if new_percent > percent:
+            print(f'\r    {new_percent:3d}%', end='\n' if new_percent == 100 else '', flush=True)
+            percent = new_percent
+
+    rng_state = np.random.get_state()
+    threads = numba.get_num_threads()
+    np.random.seed(0)
+    try:
+        # Small CPDs: exercise actual call paths and combinations of signatures.
+        with tempfile.TemporaryDirectory(prefix='tensorfox_warmup_') as directory:
+            for order in orders:
+                print('Warm-up: order', order, 'CPDs', flush=True)
+                shape = (2,)*order
+                T = np.random.random(shape)
+                # Unequal dimensions exercise rectangular Hessian blocks and axis sorting.
+                T_rect = np.random.random((2, 3) + (2,)*(order-2))
+                T_slice = np.random.random(shape[:-1] + (4,))[..., ::2]
+                T_readonly = T.copy()
+                T_readonly.flags.writeable = False
+                idxs = np.array(list(np.ndindex(shape)), dtype=np.uint64)
+                idxs = idxs[::2].copy()
+                # Keep each mode active, including the last one.
+                idxs[-1] = 1
+                values = T[tuple(idxs.T)].copy()
+                sparse = [values, idxs, shape]
+                data_path = os.path.join(directory, 'data.npy')
+                idxs_path = os.path.join(directory, 'idxs.npy')
+                np.save(data_path, values)
+                np.save(idxs_path, idxs)
+                cases = [
+                    ('dense dGN sequential', T, {}),
+                    ('dense dGN classic', np.asfortranarray(T), {'mlsvd_method': 'classic'}),
+                    ('dense dGN static CG', T_rect, {'inner_method': 'cg_static', 'refine': True, 'svd_n_components': 2}),
+                    ('dense dGN direct', T_rect, {'inner_method': 'direct', 'tol_mlsvd': -1}),
+                    ('dense dGN mixed', T, {'inner_method': ['als', 'cg']}),
+                    ('dense ALS', T, {'method': 'als'}),
+                    ('dense ALS uncompressed', np.asfortranarray(T), {'method': 'als', 'tol_mlsvd': -1}),
+                    ('dense strided uncompressed', T_slice, {'tol_mlsvd': -1}),
+                    ('dense readonly uncompressed', T_readonly, {'tol_mlsvd': -1}),
+                    ('dense diagnostics', T_rect, {'display': 0}),
+                    ('dense smart initialization', T, {'initialization': 'smart'}),
+                    ('dense smart random initialization', T, {'initialization': 'smart_random'}),
+                    ('dense supplied initialization', T, {'initialization': [np.random.random((2, 2)) for _ in shape]}),
+                    ('dense float32', T.astype(np.float32), {}),
+                    ('dense truncated', T_rect, {'trunc_dims': [2]*order}),
+                    ('sparse dGN', sparse, {}),
+                    ('sparse diagnostics', sparse, {'display': 0}),
+                    ('sparse dGN static CG', sparse, {'inner_method': 'cg_static'}),
+                    ('sparse ALS', sparse, {'method': 'als'}),
+                    ('out-of-core dGN', [data_path, idxs_path, shape], {}),
+                    ('out-of-core ALS', [data_path, idxs_path, shape], {'method': 'als'}),
+                ]
+                if order > 3:
+                    cases.extend([
+                        ('dense Tensor Train', T, {'method': 'ttcpd', 'display': 0}),
+                        ('dense Tensor Train bi-CG', T, {'method': 'ttcpd', 'bi_method': 'cg'}),
+                        ('dense Tensor Train bi-static CG', T, {'method': 'ttcpd', 'bi_method': 'cg_static'}),
+                        ('sparse Tensor Train', sparse, {'method': 'ttcpd'}),
+                        ('out-of-core Tensor Train', [data_path, idxs_path, shape], {'method': 'ttcpd'}),
+                    ])
+                done = percent = 0
+                total = len(cases)
+                print('      0%', end='', flush=True)
+                warmed_orders.add(order)
+
+                try:
+                    for name, tensor, settings in cases:
+                        opts = dict(maxiter=2, cg_maxiter=2, trials=1, epochs=1, display=0, bi_method_maxiter=2, out_of_core_tempdir=directory)
+                        opts.update(settings)
+                        with open(os.devnull, 'w') as sink, redirect_stdout(sink):
+                            cpd(tensor, 2, SimpleNamespace(**opts))
+                        advance()
+                except:
+                    warmed_orders.discard(order)
+                    raise
+    finally:
+        np.random.set_state(rng_state)
+        numba.set_num_threads(threads)
