@@ -182,6 +182,7 @@ def cpd_error(T, factors, block_bytes=None):
         Frobenius norm of the difference between T and (factors[0],...,factors[L-1])*I.
     """
 
+    # Arrange the factors according to the memory layout of the unfolding.
     if T.flags.f_contiguous:
         fs = factors[::-1]
         T = T.T
@@ -192,6 +193,7 @@ def cpd_error(T, factors, block_bytes=None):
     R = fs[0].shape[1]
     split = L//2
 
+    # Split the factors into two Khatri-Rao products.
     A = fs[0]
     for l in range(1, split):
         A = (A[:, None, :] * fs[l][None, :, :]).reshape(-1, R)
@@ -200,16 +202,24 @@ def cpd_error(T, factors, block_bytes=None):
     for l in range(split+1, L):
         B = (B[:, None, :] * fs[l][None, :, :]).reshape(-1, R)
 
+    # Use the data type of the matrix product rather than that of T.
+    dtype = np.result_type(A.dtype, B.dtype)
+    row_bytes = B.shape[0]*dtype.itemsize
+
+    # Choose a block size between 16 and 128 MiB, providing enough
+    # rows for parallel processing whenever possible.
     if block_bytes is None:
-        row_bytes = B.shape[0]*T.itemsize
         target = max(16*1024**2, min(A.shape[0], 4*numba.get_num_threads())*row_bytes)
         block_bytes = min(128*1024**2, 1 << (target-1).bit_length())
 
+    # Reshape the unfolding to match the dimensions of A @ B.T.
     T = T.reshape(A.shape[0], B.shape[0])
 
-    rows = max(1, min(A.shape[0], block_bytes//(B.shape[0]*T.itemsize)))
-    buffer = np.empty((rows, B.shape[0]), dtype=T.dtype)
+    # Allocate a reusable buffer containing at least one row.
+    rows = max(1, min(A.shape[0], block_bytes//row_bytes))
+    buffer = np.empty((rows, B.shape[0]), dtype=dtype)
 
+    # Accumulate the squared residual without constructing the full approximation.
     s = 0.0
     for i in range(0, A.shape[0], rows):
         j = min(i+rows, A.shape[0])
@@ -395,18 +405,6 @@ def sparse_unfold(data, idxs, dims, mode):
 
     return Tl
 
-
-def foldback(T, Tl, mode):
-    """
-    Computes the tensor with dimension dims given an unfolding with its mode. 
-    """
- 
-    dims = T.shape
-    L = len(dims)
-    func_name = "foldback" + str(mode) + "_order" + str(L)
-    T = getattr(crt, func_name)(T, Tl, tuple(dims))
-    
-    return T
 
 def foldback(Tl, dims, mode):
     """

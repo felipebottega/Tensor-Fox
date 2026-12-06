@@ -30,7 +30,6 @@ from contextlib import nullcontext
 import numba
 import multiprocessing
 import numpy as np
-from math import prod as integer_product
 from numpy import identity, ones, empty, array, uint64, float32, float64, copy, sqrt, dot, argmax, newaxis, sign, log10
 from numpy.linalg import norm
 from scipy.linalg import qr, lu, svd, get_lapack_funcs
@@ -128,16 +127,16 @@ def mlsvd(T, Tsize, R, options, ordering=None):
             tol_mlsvd = tol_mlsvd[0]
         else:
             tol_mlsvd = tol_mlsvd[1]
-    gpu = options.gpu
-    if gpu:
-        import pycuda.gpuarray as gpuarray
-        import pycuda.autoinit
-        from skcuda import linalg, rlinalg
 
     # Compression is mandatory for sparse tensors.
     if type(T) == list and tol_mlsvd == -1:
+        print('Executing sparse MLSVD with tol_mlsvd = 1e-16.')
         tol_mlsvd = 1e-16
         options.tol_mlsvd = tol_mlsvd
+
+    # MLSVD sparse method must be used only for the correct format.
+    if mlsvd_method == 'sparse' and type(T) != list:
+        sys.exit('MLSVD sparse method must be used only for the correct format.')
 
     # Verify if the rank heuristic fits within the available RAM budget.
     if tol_mlsvd != -1 and svd_n_components is None:
@@ -170,10 +169,10 @@ def mlsvd(T, Tsize, R, options, ordering=None):
                 if profile:
                     end = time.time()
                     print(f"MLSVD unfolding mode {l+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
-                mlsvd_method = 'sparse'
                 if profile:
                     start = time.time()
-                U, sigmas, Vlt, dim = compute_svd(Tl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, gpu, L, l, svd_n_components, fallback_ranks)
+                mlsvd_method = 'sparse'
+                U, sigmas, Vlt, dim = compute_svd(Tl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, L, l, svd_n_components, fallback_ranks)
                 if profile:
                     end = time.time()
                     print(f"MLSVD SVD mode {l+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
@@ -217,7 +216,7 @@ def mlsvd(T, Tsize, R, options, ordering=None):
             Sl = cnv.unfold(S, l+1)
             if l == 0:
                 T1 = cnv.unfold_C(S, l+1)
-            U, sigmas, Vlt, dim = compute_svd(Sl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, gpu, L, l, svd_n_components, fallback_ranks)
+            U, sigmas, Vlt, dim = compute_svd(Sl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, L, l, svd_n_components, fallback_ranks)
 
             # Compute l-th unfolding of S truncated at the l-th mode.
             Sl = (Vlt.T * sigmas[-1]).T
@@ -237,7 +236,7 @@ def mlsvd(T, Tsize, R, options, ordering=None):
             Tl = cnv.unfold(T, l+1)
             if l == 0:
                 T1 = cnv.unfold_C(T, l+1)
-            U, sigmas, Vlt, dim = compute_svd(Tl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, gpu, L, l, svd_n_components, fallback_ranks)
+            U, sigmas, Vlt, dim = compute_svd(Tl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, L, l, svd_n_components, fallback_ranks)
             if profile:
                 end = time.time()
                 print(f"MLSVD compression mode {l+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
@@ -269,16 +268,27 @@ def mlsvd(T, Tsize, R, options, ordering=None):
         # Dense tensor.
         else:
             best_error = mlinalg.compute_error(T, Tsize, S, U, S.shape)
+        # Estimate minimum error for the rank-R CPD based on the singular values computed.
+        if display != 5 and type(R) == int and R > 0:
+            estimated_error = mlinalg.estimate_cpd_error(Tsize, sigmas, R, dims)
+            if not np.isnan(estimated_error):
+                print(f"    Estimated minimum relative error for rank-{R} CPD = {estimated_error:.6e}")
         if profile:
             end = time.time()
             print(f"MLSVD compression error: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
             
         return S, U, T1, sigmas, best_error
 
+    # Estimate minimum error for the rank-R CPD based on the singular values computed.
+    if display != 0 and display != 5 and type(R) == int and R > 0:
+        estimated_error = mlinalg.estimate_cpd_error(Tsize, sigmas, R, dims)
+        if not np.isnan(estimated_error):
+            print(f"    Estimated minimum relative error for rank-{R} CPD = {estimated_error:.6e}")
+
     return S, U, T1, sigmas, None
 
 
-def compute_svd(Tl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, gpu, L, l, svd_n_components, fallback_ranks):
+def compute_svd(Tl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, L, l, svd_n_components, fallback_ranks):
     """
     Subroutine of mlsvd that computes a truncated randomized SVD of a tensor unfolding.
     For sparse tensors, the SVD is computed through the Gram matrix. The number of singular components is determined by
@@ -301,8 +311,6 @@ def compute_svd(Tl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, gpu, L, l, svd_
         MLSVD method determining how the SVD is computed.
     tol_mlsvd: float
         Tolerance used to truncate the singular components.
-    gpu: bool
-        If True, perform the SVD using GPU routines.
     L: int
         Order of the original tensor.
     l: int
@@ -327,6 +335,7 @@ def compute_svd(Tl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, gpu, L, l, svd_
     """
     
     low_rank = min(R, dims[l])
+
     if svd_n_components is None:
         if len(fallback_ranks) == 0:
             n_components = min(dims[l], max(1, int(max(L, log10(dims[l]*dims[l]*L)) * low_rank / 2)))
@@ -335,25 +344,12 @@ def compute_svd(Tl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, gpu, L, l, svd_
     else:
         n_components = svd_n_components
 
-    if gpu:
-        if mlsvd_method == 'gpu' or mlsvd_method == 'sparse':
-            tmp = array(dot(Tl, Tl.T), dtype=float32, order='F')
-            Tl_gpu = gpuarray.to_gpu(tmp)
-            Ul, sigma_l, Vlt = rlinalg.rsvd(Tl_gpu, k=n_components, p=10, q=2, method='standard')
-            sigma_l = sqrt(sigma_l)
-        else:
-            tmp = array(Tl.T, dtype=float32)
-            Tl_gpu = gpuarray.to_gpu(tmp)
-            Ul, sigma_l, Vlt = rlinalg.rsvd(Tl_gpu, k=n_components, p=10, q=2, method='standard')
-
+    if mlsvd_method == 'sparse':
+        Tl = mlinalg.sparse_dot(Tl)
+        Ul, sigma_l, Vlt = randomized_svd(Tl, n_components, n_oversamples=10, n_iter=2)
+        sigma_l = sqrt(sigma_l)
     else:
-        if mlsvd_method == 'sparse':
-            Tl = mlinalg.sparse_dot(Tl)
-            Ul, sigma_l, Vlt = randomized_svd(Tl, n_components, n_oversamples=10, n_iter=2)
-            sigma_l = sqrt(sigma_l)
-
-        else:
-            Ul, sigma_l, Vlt = randomized_svd(Tl, n_components, n_oversamples=10, n_iter=2)
+        Ul, sigma_l, Vlt = randomized_svd(Tl, n_components, n_oversamples=10, n_iter=2)
 
     # Truncate more based on energy.
     Ul, sigma_l, Vlt, dim = clean_compression(Ul, sigma_l, Vlt, tol_mlsvd, L)
@@ -788,6 +784,9 @@ def randomized_gram_eigh(records, row_map, nactive, k, seed, active_rows=None, d
     n_iter = 2
     width = min(nactive, k + n_oversamples)
     rng = np.random.default_rng(seed)
+    M = 8*int(nactive)*int(width)
+    P = 8*int(width)**2
+    aux.check_memory(max(2*M + P, M + 5*P), 'Randomized Gram eigendecomposition')
     Q = rng.standard_normal((nactive, width))
     disk = isinstance(records, np.memmap)
 
@@ -839,12 +838,11 @@ def randomized_gram_eigh(records, row_map, nactive, k, seed, active_rows=None, d
     if not disk:
         return eigenvalues, Q @ V[:, indices]
 
-    # Determine the retained eigenvectors before multiplying by Q. The full
-    # randomized subspace and the original truncation criterion are unchanged.
+    # Determine the retained eigenvectors before multiplying by Q. The full randomized subspace and the original 
+    # truncation criterion are unchanged.
     if tol_mlsvd is not None:
         sigma = np.sqrt(np.maximum(eigenvalues, 0.0))
-        _, _, _, retained = clean_compression(np.empty((0, k)), sigma,
-                                               np.empty((k, 0)), tol_mlsvd, L)
+        _, _, _, retained = clean_compression(np.empty((0, k)), sigma, np.empty((k, 0)), tol_mlsvd, L)
         eigenvalues = eigenvalues[:retained].copy()
         indices = indices[:retained]
     if output_limit is not None:
@@ -853,8 +851,9 @@ def randomized_gram_eigh(records, row_map, nactive, k, seed, active_rows=None, d
     if active_rows is None or dim == nactive:
         return eigenvalues, Q @ V
 
-    # Scatter eigenvectors directly into the final factor, in row blocks.
-    # Inactive rows remain zero. Do not allocate a second complete factor.
+    # Scatter eigenvectors directly into the final factor, in row blocks. Inactive rows remain zero. Do not allocate a 
+    # second complete factor.
+    aux.check_memory(8*int(dim)*len(indices), 'Compression matrix')
     vectors = np.zeros((dim, len(indices)), dtype=np.float64)
     block_size = max(1, (8*1024**2)//max(8, 8*len(indices)))
     for start in range(0, nactive, block_size):
@@ -905,9 +904,6 @@ def mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=Non
 
     if ordering is None:
         ordering = np.arange(len(dims))
-
-    if options.gpu:
-        raise ValueError('Out-of-core MLSVD does not support GPU compression.')
     
     L = len(dims)
     chunk_size = aux.OUT_OF_CORE_CHUNK_SIZE
@@ -947,13 +943,9 @@ def mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=Non
 
         if profile:
             start = time.time()
-        if n_components == dim:
-            # The identity basis requires neither sorting nor eigendecomposition.
-            # If explicit truncation was requested, form only its retained columns.
-            retained = dim
-            if out_of_core and type(options.trunc_dims) == list:
-                retained = len(range(dim)[:options.trunc_dims[l]])
-            Ul = np.eye(dim, retained)
+        # The identity basis requires neither sorting nor eigendecomposition.
+        if n_components == dim and (type(options.trunc_dims) != list or options.trunc_dims[l] >= dim):
+            Ul = np.eye(dim)
             sigma = np.full(dim, np.nan)
         else:
             temporary = tempfile.TemporaryDirectory(dir=options.out_of_core_tempdir, prefix='tensorfox_mlsvd_') if out_of_core else nullcontext()
@@ -1038,7 +1030,7 @@ def memory_rank_heuristic(dims, R, memory_fraction=0.5):
     k = [min(int(d), max(1, int(max(L, log10(int(d)**2 * L)) * min(R, int(d)) / 2))) for d in dims]
 
     # Estimate the memory required by the dense compressed core (float64).
-    required_memory = 8 * integer_product(k)
+    required_memory = 8 * mlinalg.multiply_dims(k)
     required_memory_gib = round(required_memory / 1024**3, 1)
 
     # Reserve part of the available RAM for intermediate computations.
@@ -1053,7 +1045,7 @@ def memory_rank_heuristic(dims, R, memory_fraction=0.5):
     min_ranks = [min(R, int(d)) for d in dims]
     while True:
         ranks = [max(min(R, int(d)), v // 2**i) for v, d in zip(k, dims)]
-        required_memory = 8 * integer_product(ranks)
+        required_memory = 8 * mlinalg.multiply_dims(ranks)
 
         if required_memory <= available_memory:
             return ranks, required_memory_gib
@@ -1066,7 +1058,7 @@ def memory_rank_heuristic(dims, R, memory_fraction=0.5):
     i = 1
     while True:
         ranks = [max(2, r // 2**i) for r in min_ranks]
-        required_memory = 8 * integer_product(ranks)
+        required_memory = 8 * mlinalg.multiply_dims(ranks)
 
         if required_memory <= available_memory:
             return ranks, required_memory_gib

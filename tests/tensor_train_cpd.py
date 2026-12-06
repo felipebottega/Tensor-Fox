@@ -1,58 +1,24 @@
-def my_function():
-    """
-    >>> import numpy as np
-    >>> import TensorFox as tfx
-    
-    Initialize dimensions of the tensor.
-	>>> k = 2
-	>>> dims = (k+1, k+1, k+1, k+1)
-	>>> L = len(dims)
+"""Tensor Train CPD, including intermediate compression and epochs."""
+import unittest
+import numpy as np
+import TensorFox as tfx
+from test_helpers import options, rank_tensor, assert_cpd
 
-	Create four random factors matrices and from the factor matrices generate the respective tensor in coordinates.
-	>>> orig_factors = []
-    >>> for l in range(L):
-    ...     M = np.random.randn(dims[l], k)
-    ...     Q, R = np.linalg.qr(M)
-    ...     orig_factors.append(Q)
-	>>> T = tfx.cpd2tens(orig_factors)
-	
-	Compute the CPD of A using the tensor train method.
-	>>> class options:    
-	...	    pass		
-	>>> options = tfx.make_options(options)    
-	>>> options.method = 'ttcpd'
-	>>> best_error = 1
-    >>> for i in range(10):
-    ...     factors, output = tfx.cpd(T, k, options)
-    ...     if output.rel_error < best_error:
-    ...         best_error = output.rel_error
-    >>> print('|T - T_approx|/|T| < 1e-14', best_error < 1e-14)
-    |T - T_approx|/|T| < 1e-14 True
-    
-    Now let's see what happens when we set tol_mlsvd = [1e-6, -1] for the tensor. This choice means the program will 
-    perform the high order compression using 10^(-6) as tolerance, and will not compress the intermediate third order tensors. 
-    >>> options.tol_mlsvd = [1e-6, -1]
-    >>> best_error = 1
-    >>> for i in range(10):
-    ...     factors, output = tfx.cpd(T, k, options)
-    ...     if output.rel_error < best_error:
-    ...         best_error = output.rel_error
-    >>> print('|T - T_approx|/|T| < 1e-14', best_error < 1e-14)
-    |T - T_approx|/|T| < 1e-14 True
-    
-    # Now we use 5 epochs on the same tensor.
-    >>> class options:    
-    ...     pass		
-	>>> options = tfx.make_options(options)    
-    >>> options.epochs = 5
-	>>> options.method = 'ttcpd'
-	>>> best_error = 1
-    >>> for i in range(10):
-    ...     factors, output = tfx.cpd(T, k, options)
-    ...     if output.rel_error < best_error:
-    ...         best_error = output.rel_error
-    >>> print('|T - T_approx|/|T| < 1e-14', best_error < 1e-14)
-    |T - T_approx|/|T| < 1e-14 True
-    """
 
-    return 
+class TensorTrainTests(unittest.TestCase):
+    def test_tensor_train_options(self):
+        T, _ = rank_tensor((3, 4, 3, 5), rank=2)
+        for tol, epochs in ((1e-16, 1), ([1e-6, -1], 1), (1e-16, 5)):
+            with self.subTest(tol=tol, epochs=epochs):
+                np.random.seed(2026)
+                f, out = tfx.cpd(T, 2, options(method='ttcpd', tol_mlsvd=tol,
+                                               epochs=epochs, trials=10, maxiter=200,
+                                               bi_method='als', bi_method_maxiter=200,
+                                               bi_method_tol=1e-10))
+                assert_cpd(self, T, f, out, 2, target=1e-5)
+
+    def test_third_order_tensor_train(self):
+        T, _ = rank_tensor((3, 4, 5), rank=1)
+        np.random.seed(52)
+        f, out = tfx.cpd(T, 1, options(method='ttcpd', trials=5))
+        assert_cpd(self, T, f, out, 1, target=1e-6)

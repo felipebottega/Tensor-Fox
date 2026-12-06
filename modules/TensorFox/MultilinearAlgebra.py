@@ -297,8 +297,8 @@ def cond(factors):
                 J[:, off: off + dims[k] - 1] = G
                 off = off + dims[k] - 1
 
-            u, s, vt = svd(J[:, off - N + 1:off], full_matrices=False)
-            J[:, off - N + 1:off] = u
+            u, s, vt = svd(J[:, off - N:off], full_matrices=False)
+            J[:, off - N:off] = u
 
         return J
 
@@ -310,9 +310,8 @@ def cond(factors):
     P = multiply_dims(dims)
     S = R * (1 + np.sum(dims - 1))
     if P < S:
-        J = []
         cN = inf
-        return cN, J
+        return cN
 
     J = trd_jacobian(factors)
     u, s, vt = svd(J, full_matrices=False)
@@ -355,7 +354,7 @@ def compute_error(T, Tsize, S, U, dims, use_multilin_mult=False):
         error = np.sqrt(max(0.0, (Tsize**2 - np.linalg.norm(S)**2)/Tsize**2))
     # T is dense.
     else:
-        if np.prod(dims) < 10**6:
+        if multiply_dims(dims) < 10**6:
             S1 = cnv.unfold(S, 1)
             T_compress = multilin_mult(U, S1, dims)
             error = norm(T - T_compress)/Tsize
@@ -503,6 +502,98 @@ def search_forward_error(orig_rank1, approx_rank1, R):
     best_error = sqrt(best_error)
 
     return best_error, best_s
+
+
+def cpd_error_lower_bound(S, R):
+    """
+    Compute a lower bound for the relative error of a rank-R CPD using the Eckart-Young theorem on each tensor unfolding.
+
+    Inputs
+    ------
+    S: float array
+        Tensor to be approximated.
+    R: int
+        CPD rank.
+
+    Outputs
+    -------
+    lower_bound: float
+        Lower bound for the relative CPD error.
+    bounds: float 1-D array
+        Lower bounds associated with each tensor mode.
+    """
+
+    L = S.ndim
+    bounds = np.zeros(L)
+
+    for l in range(L):
+        if S.shape[l] <= R:
+            continue
+
+        Sl = np.moveaxis(S, l, 0).reshape(S.shape[l], -1)
+        G = Sl @ Sl.T
+        del Sl
+
+        eigenvalues = np.linalg.eigvalsh(G)
+        del G
+
+        eigenvalues = np.maximum(eigenvalues, 0.0)
+
+        bounds[l] = np.sqrt(np.sum(eigenvalues[:-R]) / np.sum(eigenvalues))
+
+    lower_bound = np.max(bounds)
+
+    return lower_bound, bounds
+
+
+def estimate_cpd_error(Tsize, sigmas, R, dims):
+    """
+    Estimates the lower bound for the relative error of a rank-R CPD using the singular values computed during the 
+    MLSVD. This estimate is not a rigorous lower bound when sequential compression or approximate SVDs are used.
+    Numerical cancellation may produce inaccurate estimates near the square root of machine precision.
+
+    Inputs
+    ----------
+    Tsize : float
+        Frobenius norm of the original tensor.
+    sigmas : list
+        Singular values computed for each mode during the MLSVD.
+    R : int
+        CPD rank.
+    dims : tuple, list or array
+        Dimensions of the original tensor.
+
+    Outputs
+    -------
+    error : float
+        Estimated lower bound for the relative CPD error. Returns NaN if insufficient singular values are available.
+
+    """
+
+    if Tsize == 0:
+        return 0.0
+
+    error = np.nan
+    size = multiply_dims(dims)
+
+    for l, sigma in enumerate(sigmas):
+        # Maximum number of singular values of the unfolding.
+        q = min(int(dims[l]), size // int(dims[l]))
+
+        # The unfolding admits an exact rank-R approximation.
+        if R >= q:
+            e = 0.0
+        # Estimate the error from the captured energy.
+        elif len(sigma) >= R and np.all(np.isfinite(sigma[:R])):
+            e = np.sqrt(max(0.0, 1.0 - np.sum((sigma[:R] / Tsize)**2)))
+        else:
+            continue
+
+        # Keep the largest estimate among all modes.
+        if np.isnan(error) or e > error:
+            error = e
+
+    return error
 
 
 def sparse_dot(A):

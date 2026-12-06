@@ -35,7 +35,7 @@
 
 # Python modules
 import numpy as np
-from numpy import inf, dot, empty, array, nanargmin, log10, arange, prod, ndarray, uint64, float64
+from numpy import inf, dot, empty, array, nanargmin, log10, arange, ndarray, uint64, float64
 from numpy.linalg import norm
 import sys
 import os
@@ -196,15 +196,13 @@ def cpd(T, R, options=None):
                 4) 'smart': works similar as the smart_random method, but this one is deterministic and generates the
                 best rank-R approximation based on the MLSVD.
         mlsvd_method: str
-            The possibilities are 'seq' (default), 'classic', 'sparse' and 'gpu'. We describe then briefly below:
+            The possibilities are 'seq' (default), 'classic', 'sparse'. We describe then briefly below:
                 1) 'seq': Sequentially truncated method, based on N. Vannieuwenhoven, R. Vandebril, and K. Meerbergen,
                 A new truncation strategy for the higher-order singular value decomposition, SIAM J. Sci. Comput. 34
                 (2012), no. 2, A1027-A1052. This is the default method.
                 2) The naive method, with amount to compute the SVD of all unfoldings.
                 3) The sparse method computes the SVDs of the unfoldings times their transposes. This is well suited for
                 sparse matrices.
-                4) Is the same as the sparse method but it uses GPU to compute the SVDs. Since the matrix obtained by
-                the propduct of the unfolding by their transpose is small, this method requires less memory.
         tol_mlsvd: float
             Tolerance criterion for the truncation. The idea is to obtain a truncation (U_1,...,U_L)*S such that
             |T - (U_1,...,U_L)*S| / |T| < tol_mlsvd. Default is 1e-16. If tol_mlsvd = -1 the program uses the original 
@@ -259,15 +257,13 @@ def cpd(T, R, options=None):
                 "cleaner" version of display = 4, with less information).
         epochs: int
             Number of Tensor Train CPD cycles. Use only for tensor with order higher than 3. Default is epochs=1.
-        gpu: bool
-            If True, the program uses GPU to compute the MLSVD. Default is False.
         svd_n_components: int
             Number of singular values and vectors to compute per mode during the randomized SVD. When None (default),
             both dense and sparse tensors use int(max(L, log10(dims[l]**2 * L)) * min(R, dims[l]) / 2), clipped to the
             interval [1, dims[l]], where L is the tensor order, R is the requested CP rank, and dims[l] is the mode
-            dimension. This also applies to GPU and out-of-core compression. An explicitly specified value overrides
-            the default heuristic. The subsequent MLSVD truncation may retain fewer components, depending on
-            tol_mlsvd. More components can preserve more information, but increase computational cost and memory use. 
+            dimension. An explicitly specified value overrides the default heuristic. The subsequent MLSVD truncation 
+            may retain fewer components, depending on tol_mlsvd. More components can preserve more information, but 
+            increase computational cost and memory use. 
         out_of_core_tempdir: str or None
             Directory for external-sort temporary files; it must have ample free disk space.
             Default is the current working directory.
@@ -417,7 +413,7 @@ def cpd(T, R, options=None):
         S, U, T1, sigmas, _ = mlsvd(T, Tsize, R, options, ordering=ordering)
 
     if display != 0:
-        if prod(array(S.shape) == array(dims)):
+        if multiply_dims(array(S.shape) == array(dims)):
             if tol_mlsvd == -1:
                 print('    No compression and no truncation requested by user')
                 print('    Working with dimensions', tuple(map(int, dims))) 
@@ -689,7 +685,7 @@ def tricpd(T, R, options):
         U = [U[l][:, :R_min] for l in range(L)]
           
     if display > 0:
-        if prod(array(dims_cmpr) == array(dims)):
+        if multiply_dims(array(dims_cmpr) == array(dims)):
             if tol_mlsvd == -1:
                 print('    No compression and no truncation requested by user')
                 print('    Working with dimensions', tuple(map(int, dims))) 
@@ -798,8 +794,8 @@ def tricpd(T, R, options):
     if profile:
         start = time.time()
     if U is None or type(T1) == ndarray:
-        rel_error = dense_cpd_error(T, factors)/Tsize if U is None and not refine else None
-        T1_approx = None if U is None else cpd2unfold1(empty(T1.shape), factors)
+        rel_error = dense_cpd_error(T, factors)/Tsize if U is None or refine else None
+        T1_approx = None if rel_error is not None else cpd2unfold1(empty(T1.shape), factors)
 
         # Go back to the original dimension ordering.
         factors = unsort_dims(factors, ordering)
@@ -1026,7 +1022,7 @@ def bicpd(T, R, fixed_factor, options):
     return X, Y, Z, output
            
 
-def find_rank(T, options=None, plot=True, trials=3, step=1, tol=1e-14):
+def find_rank(T, options=None, plot=True, trials=3, step=1, tol=1e-14, Rmax=None):
     """
     This function computes several approximations of T for r = 1...max rank. These computations will be used to
     determine the (most probable) rank of T. The function also returns an array `errors_per_rank` with the relative
@@ -1048,6 +1044,8 @@ def find_rank(T, options=None, plot=True, trials=3, step=1, tol=1e-14):
         Size of the step/jump between two consecutive ranks to test.
     tol: float
         Main tolerance for the relative error.
+    Rmax: int
+        Maximum value to test. If None (default), If it is None, the theoretical maximum will be calculated.
             
     Outputs
     -------
@@ -1070,15 +1068,16 @@ def find_rank(T, options=None, plot=True, trials=3, step=1, tol=1e-14):
 
     # START THE PROCESS OF FINDING THE RANK
     
-    if L > 3:
-        if options.method == 'dGN':
-            sorted_dims = sort(array(dims))
-            Rmax = multiply_dims(sorted_dims[1:])
+    if Rmax is None:
+        if L > 3:
+            if options.method == 'dGN':
+                sorted_dims = sort(array(dims))
+                Rmax = multiply_dims(sorted_dims[1:])
+            else:
+                Rmax = np.min(dims)
         else:
-            Rmax = np.min(dims)
-    else:
-        m, n, p = dims
-        Rmax = min(m*n, m*p, n*p) 
+            m, n, p = dims
+            Rmax = min(m*n, m*p, n*p) 
     Rmin = 1
     rel_error = np.nan
         
@@ -1164,7 +1163,7 @@ def find_rank(T, options=None, plot=True, trials=3, step=1, tol=1e-14):
     return int(final_rank), error_per_rank
 
 
-def find_mlsvd(T, options=None, plot=True, trials=3, step=1, tol=1e-14):
+def find_mlsvd(T, options=None, plot=True, trials=3, step=1, tol=1e-14, Rmax=None):
     """
     This function computes several approximations for the MLSVD of T for svd_n_components = 1...max rank. These
     computations will be used to determine the (most probable) multilinear rank of T. The function also returns the
@@ -1183,6 +1182,8 @@ def find_mlsvd(T, options=None, plot=True, trials=3, step=1, tol=1e-14):
         Size of the step/jump between two consecutive ranks to test.
     tol: float
         Main tolerance for the relative error.
+    Rmax: int
+        Maximum value to test. If None (default), If it is None, the theoretical maximum will be calculated.
 
     Outputs
     -------
@@ -1227,12 +1228,13 @@ def find_mlsvd(T, options=None, plot=True, trials=3, step=1, tol=1e-14):
 
     # START THE PROCESS OF FINDING THE MLSVD.
 
-    if L > 3:
-        sorted_dims = sort(array(dims))
-        Rmax = multiply_dims(sorted_dims[1:])
-    else:
-        m, n, p = dims
-        Rmax = min(m*n, m*p, n*p)
+    if Rmax is None:
+        if L > 3:
+            sorted_dims = sort(array(dims))
+            Rmax = multiply_dims(sorted_dims[1:])
+        else:
+            m, n, p = dims
+            Rmax = min(m*n, m*p, n*p)
 
     Rmin = 1
     rel_error = np.nan

@@ -100,6 +100,26 @@ def mean_abs(T, block_size=2**17):
     return total / T.size
 
 
+@njit(parallel=True)
+def sparse_inner_product(data, idxs, factors):
+    L = len(factors)
+    R = factors[0].shape[1]
+    result = 0.0
+
+    for i in prange(len(data)):
+        value = 0.0
+
+        for r in range(R):
+            p = 1.0
+            for l in range(L):
+                p *= factors[l][idxs[i, l], r]
+            value += p
+
+        result += data[i] * value
+
+    return result
+
+
 @njit(nogil=True)
 def assign_values(init_factors, dims, C, arr, r):
     """
@@ -2045,9 +2065,8 @@ def write_sorted_fiber_run(data, idxs, mode_col, other_cols, record_type, path, 
 
 def fiber_record_type(idxs, L, dims=None):
     """
-    Choose the smallest supported coordinate type without scanning the tensor.
-    When supplied, dims contains the validated tensor dimensions. Otherwise,
-    the integer dtype of the original coordinates provides a safe upper bound.
+    Choose the smallest supported coordinate type without scanning the tensor. When supplied, dims contains the 
+    validated tensor dimensions. Otherwise, the integer dtype of the original coordinates provides a safe upper bound.
     Tensor values always remain float64.
     """
 
@@ -2063,9 +2082,8 @@ def fiber_record_type(idxs, L, dims=None):
 
 def fiber_merge_plan(n_runs, record_type):
     """
-    Choose the merge fan-in and buffer size using 2% of currently available RAM,
-    capped at 512 MiB. Prefer fewer merge passes by sharing the budget between
-    more input buffers, down to 1 MiB where possible. At very low memory, a
+    Choose the merge fan-in and buffer size using 2% of currently available RAM, capped at 512 MiB. Prefer fewer merge 
+    passes by sharing the budget between more input buffers, down to 1 MiB where possible. At very low memory, a
     two-way merge can use smaller buffers. Limit simultaneously open files.
     """
 
@@ -2073,13 +2091,13 @@ def fiber_merge_plan(n_runs, record_type):
         return n_runs, 8*1024**2
 
     itemsize = record_type.itemsize
-    budget = min(512*1024**2, int(psutil.virtual_memory().available * 0.02))
+    budget = min(512*1024**2, int(psutil.virtual_memory().available * 0.1))
     if budget < 3*itemsize:
         raise MemoryError('Insufficient memory for external fiber merge buffers.')
 
     min_buffer = max(itemsize, min(1024**2, budget//3))
     fan_in = min(n_runs, 128, max(2, budget//min_buffer-1))
-    buffer_bytes = min(8*1024**2, budget//(fan_in+1))
+    buffer_bytes = min(64*1024**2, budget//(fan_in+1))
     buffer_bytes = (buffer_bytes//itemsize)*itemsize
 
     return fan_in, buffer_bytes
@@ -2087,8 +2105,8 @@ def fiber_merge_plan(n_runs, record_type):
 
 def sparse_norm_source(A, stack):
     """
-    Open the backing file of a shared memmap for independent block mappings.
-    Ordinary arrays and private copy-on-write mappings must be read in place.
+    Open the backing file of a shared memmap for independent block mappings. Ordinary arrays and private copy-on-write 
+    mappings must be read in place.
     """
 
     owner = A
@@ -2138,9 +2156,9 @@ def sparse_norm_block(A, source, start, stop):
 
 def sorted_fibers(data, idxs, mode, ordering, tempdir, profile=False, dims=None):
     """
-    Externally sort sparse entries by fiber keys for one unfolding mode.
-    Independent runs are sorted in parallel using the configured number of Numba threads.
-    The total memory budget is shared by all workers and sorted records are written in small batches.
+    Externally sort sparse entries by fiber keys for one unfolding mode. Independent runs are sorted in parallel using 
+    the configured number of Numba threads. The total memory budget is shared by all workers and sorted records are 
+    written in small batches.
 
     Inputs
     ------
@@ -2155,8 +2173,8 @@ def sorted_fibers(data, idxs, mode, ordering, tempdir, profile=False, dims=None)
     profile: bool
         Whether to report the times of run creation and external merging.
     dims: sequence of ints or None
-        Validated tensor dimensions, used to select the coordinate type of the temporary records.
-        If None, the original coordinate dtype determines the type.
+        Validated tensor dimensions, used to select the coordinate type of the temporary records. If None, the original 
+        coordinate dtype determines the type.
 
     Outputs
     -------
@@ -2171,15 +2189,12 @@ def sorted_fibers(data, idxs, mode, ordering, tempdir, profile=False, dims=None)
     if len(data) == 0:
         raise ValueError('Out-of-core MLSVD requires at least one nonzero tensor entry.')
 
-    # Budget the private input copies, sorting workspace and the bounded
-    # output/gather buffers across all workers. Source mappings are released
-    # before sorting, so the permutation never causes random disk reads.
-
-    memory_budget = int(psutil.virtual_memory().available * 0.15)
+    # Budget the private input copies, sorting workspace and the bounded output/gather buffers across all workers. 
+    # Source mappings are released before sorting, so the permutation never causes random disk reads.
+    memory_budget = int(psutil.virtual_memory().available * 0.4)
     source_bytes = data.dtype.itemsize + L*idxs.dtype.itemsize
     coord_dtype = record_type.fields['row'][0]
-    bytes_per_record = max(48, source_bytes + record_type.itemsize + 8,
-                           record_type.itemsize + 24 + (L-1)*coord_dtype.itemsize)
+    bytes_per_record = max(48, source_bytes + record_type.itemsize + 8, record_type.itemsize + 24 + (L-1)*coord_dtype.itemsize)
     if memory_budget < bytes_per_record + 3*record_type.itemsize:
         raise MemoryError('Insufficient memory for external fiber sorting.')
 
@@ -2610,6 +2625,7 @@ def gram_block_forward(ptr, idx, vals, X):
 
     return Z
 
+
 @njit(parallel=True)
 def gram_block_backward(ptr, idx, vals, active, Z, Y):
     for i in prange(len(active)):
@@ -2817,13 +2833,14 @@ def gram_stream_long_fiber(records, source, start, block_size, row_map, X, Y, ke
 
 def gram_active_matmat_out_of_core(records, row_map, X, block_size=1000000):
     """
-    Multiply the implicit Gram matrix by X without accumulating resident file pages.
-    Process complete fibers in independent mapping windows. Oversized fibers use
-    two bounded passes. Parallel forward and backward products share X and Y.
+    Multiply the implicit Gram matrix by X without accumulating resident file pages. Process complete fibers in 
+    independent mapping windows. Oversized fibers use two bounded passes. Parallel forward and backward products share 
+    X and Y.
     """
 
     nrows, width = X.shape
     workers = get_num_threads()
+    
     # Allow for the dense output before budgeting the sparse workspace. The
     # mapping window is also part of the working set, not an extra unlimited cache.
     available = max(0, psutil.virtual_memory().available - 8*nrows*width)
@@ -2831,12 +2848,14 @@ def gram_active_matmat_out_of_core(records, row_map, X, block_size=1000000):
     block_size = min(block_size, max(1, (budget//4)//records.dtype.itemsize))
     csr_budget = budget - (block_size+1)*records.dtype.itemsize - 24*(nrows+1)
     max_entries = min(block_size, max(0, csr_budget//64))
+
     max_fibers = min(65536, max_entries, max(0, (csr_budget-32*max_entries)//(8*width+16)))
     # Narrow products are often faster with a direct single pass: the
     # row/fiber indexing overhead of the parallel path can dominate.
     use_csr = (workers > 1 and width >= 24 and max_entries >= 4096 and max_fibers >= 64
                and min(max_entries, len(records))*width >= 1000000)
     Y = np.zeros(X.shape, dtype=np.float64)
+
     if len(records) == 0:
         return Y
     with ExitStack() as stack:

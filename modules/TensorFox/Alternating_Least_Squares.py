@@ -7,14 +7,12 @@
 # Python modules
 import numpy as np
 import time
-from math import prod
 from numpy import inf, mean, copy, concatenate, empty, float64, dot
 from numpy.linalg import norm, pinv
 
 # Tensor Fox modules
 import TensorFox.Auxiliar as aux
 import TensorFox.Conversion as cnv
-import TensorFox.Critical as crt
 import TensorFox.MultilinearAlgebra as mlinalg
 
 
@@ -28,7 +26,7 @@ def als(T, factors, R, options, is_bicpd=False):
     factors: list of float 2-D array
         The factor matrices to be used as starting point.
     R: int. 
-        The desired rank of the approximating tensor.
+        The desired rank. Not used, but kept for reference. The rank can be inferred from the factors.
     options: class
         See the function cpd for more information about the options available.
     
@@ -221,7 +219,7 @@ def als(T, factors, R, options, is_bicpd=False):
     improv = improv[0: it+1]
     gradients = gradients[0: it+1]
     
-    return factors, step_sizes, errors, improv, gradients, stop
+    return best_factors, step_sizes, errors, improv, gradients, stop
 
 
 def als_iteration(T, factors, fix_mode):
@@ -250,9 +248,9 @@ def als_iteration(T, factors, fix_mode):
     dims = T.shape
 
     # Choose a split that minimizes the largest product of dimensions, without changing the update order.
-    split = min(range(1, L), key=lambda k: (max(prod(dims[:k]), prod(dims[k:])), abs(k-L//2)))    
+    split = min(range(1, L), key=lambda k: (max(mlinalg.multiply_dims(dims[:k]), mlinalg.multiply_dims(dims[k:])), abs(k-L//2)))    
     order = 'F' if T.flags.f_contiguous and not T.flags.c_contiguous else 'C'
-    M = T.reshape(prod(dims[:split]), prod(dims[split:]), order=order)
+    M = T.reshape(mlinalg.multiply_dims(dims[:split]), mlinalg.multiply_dims(dims[split:]), order=order)
     grams = [dot(W.T, W) for W in factors]
 
     for group, other in [(range(split), range(split, L)), (range(split, L), range(split))]:

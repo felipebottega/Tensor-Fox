@@ -1,6 +1,6 @@
+import sys
 import numpy as np
 from numpy import prod, uint64
-import sys
 import matplotlib.pyplot as plt
 from numba import njit, prange
 import TensorFox.TensorFox as tfx
@@ -84,10 +84,10 @@ def pca(X, p):
 
     # Compute size k <= n of compression
     total_energy = np.sum(S)
-    for k in range(n):
+    for k in range(1, n+1):
         energy = np.sum(S[0:k])
         ratio = energy / total_energy
-        if ratio > p:
+        if ratio >= p:
             break
 
     # Compute compressed inputs

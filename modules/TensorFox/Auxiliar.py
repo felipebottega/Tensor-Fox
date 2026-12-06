@@ -12,8 +12,7 @@ import os
 import psutil
 from copy import deepcopy
 import numpy as np
-from math import prod as integer_product
-from numpy import diag, dot, argsort, array, size, inf, moveaxis, arange, ndarray, unique, prod, uint64, log10
+from numpy import diag, dot, argsort, array, size, inf, moveaxis, arange, ndarray, unique, uint64, log10
 from numpy.linalg import norm, pinv
 from numpy.random import randn, randint
 import scipy.io
@@ -41,6 +40,33 @@ def memory_usage():
     return psutil.Process().memory_info().rss / 2**30
 
 
+def check_memory(required_bytes, operation):
+    """
+    Check whether the requested allocation exceeds the available physical memory.
+
+    Inputs
+    ------
+    required_bytes: int
+        Required memory in bytes.
+    operation: str
+        Description of the operation requiring memory.
+
+    Outputs
+    -------
+    None
+        Raises MemoryError if the available physical memory is insufficient.
+    """
+
+    available = psutil.virtual_memory().available
+
+    if required_bytes > available:
+        raise MemoryError(
+            f'Insufficient memory for {operation}. '
+            f'Required: {required_bytes/1024**3:.3f} GiB. '
+            f'Available: {available/1024**3:.3f} GiB.'
+        )
+
+
 def consistency(R, dims, options):
     """ 
     This function checks the validity of rank and dimensions before anything is done in the program. 
@@ -48,9 +74,9 @@ def consistency(R, dims, options):
 
     L = len(dims)
 
-    # Check if order is not higher than 12.
-    if L > 12:
-        sys.exit('Tensor Fox does not work with tensors of order higher than 12.')
+    # Check if order is not higher than 12 or lower than 3.
+    if L > 12 or L < 3:
+        sys.exit('Tensor Fox does not work with tensors of order higher than 12 or lower than 3.')
         
     # Consistency of rank value.
     if (type(R) != int) or (R < 1):
@@ -159,7 +185,7 @@ def sparse_tensor_info(T):
 
     data, idxs, dims = T
     disk = isinstance(data, np.memmap) or isinstance(idxs, np.memmap)
-    total = integer_product(int(d) for d in dims)
+    total = mlinalg.multiply_dims(int(d) for d in dims)
     sparsity = 100 * (1 - len(data) / total)
     print('Sparse tensor detected (' + ('out-of-core / memory-mapped' if disk else 'in-memory') + ')')
     print('    Order =', len(dims))
@@ -206,18 +232,24 @@ def sparse_norm_out_of_core(data, idxs, dims):
 
     Tsize = 0.0
 
+    # Adapt the block size to the available memory and tensor order.
+    memory_budget = int(psutil.virtual_memory().available * 0.1)
+    bytes_per_entry = max(data.itemsize, len(dims) * idxs.itemsize) + 1
+    m = max(1, memory_budget // (OUT_OF_CORE_CHUNK_SIZE * bytes_per_entry))
+    chunk_size = m * OUT_OF_CORE_CHUNK_SIZE
+
     with ExitStack() as stack:
         data_source = crt.sparse_norm_source(data, stack)
         idxs_source = crt.sparse_norm_source(idxs, stack)
 
-        for start in range(0, len(data), OUT_OF_CORE_CHUNK_SIZE):
-            stop = min(start + OUT_OF_CORE_CHUNK_SIZE, len(data))
+        for start in range(0, len(data), chunk_size):
+            stop = min(start + chunk_size, len(data))
 
             with crt.sparse_norm_block(data, data_source, start, stop) as values:
                 if not np.all(np.isfinite(values)):
                     raise ValueError('data must contain only finite numbers.')
-
-                Tsize = np.sqrt(Tsize**2 + norm(values)**2)
+                
+                Tsize = np.sqrt(Tsize**2 + norm(values.astype(np.float64, copy=False))**2)
                 del values
 
             with crt.sparse_norm_block(idxs, idxs_source, start, stop) as coordinates:
@@ -237,11 +269,11 @@ def sparse_norm_out_of_core(data, idxs, dims):
     return Tsize
 
 
-def sparse_residual_out_of_core(data, idxs, dims, factors):
+def sparse_residual_out_of_core(data, idxs, dims, Tsize, factors):
     """
-    Compute the relative error between a sparse tensor and its CPD, considering only the entries specified by idxs. 
-    The computation is performed in blocks without explicitly storing the approximated tensor, allowing the original 
-    tensor to be stored on disk.
+    Compute the relative error between a sparse tensor and its CPD, including both zero and nonzero entries. The 
+    computation is performed in blocks without explicitly storing the approximated tensor, allowing the original tensor 
+    to be stored on disk.
 
     Inputs
     ------
@@ -251,23 +283,46 @@ def sparse_residual_out_of_core(data, idxs, dims, factors):
         Coordinates of the nonzero tensor entries.
     dims: list, tuple or array
         Tensor dimensions.
+    Tsize: float
+        Tsize = sparse_norm_out_of_core(data, idxs, dims)
     factors: list of 2-D arrays
         The factor matrices.
 
     Outputs
     -------
     error: float
-        Relative error restricted to the coordinates in idxs.
+        Relative error of the CPD.
     """
 
-    Tsize = sparse_norm_out_of_core(data, idxs, dims)
-    error = 0.0
+    inner_product = 0.0
 
-    for start in range(0, len(data), OUT_OF_CORE_CHUNK_SIZE):
-        stop = min(start + OUT_OF_CORE_CHUNK_SIZE, len(data))
-        error += crt.sparse_squared_residual(data[start:stop], idxs[start:stop], factors)
+    # Adapt the block size to the available memory and tensor order.
+    memory_budget = int(psutil.virtual_memory().available * 0.1)
+    bytes_per_entry = data.itemsize + len(dims) * idxs.itemsize
+    m = max(1, memory_budget // (OUT_OF_CORE_CHUNK_SIZE * bytes_per_entry))
+    chunk_size = m * OUT_OF_CORE_CHUNK_SIZE
 
-    return np.sqrt(error) / Tsize
+    with ExitStack() as stack:
+        data_source = crt.sparse_norm_source(data, stack)
+        idxs_source = crt.sparse_norm_source(idxs, stack)
+
+        for start in range(0, len(data), chunk_size):
+            stop = min(start + chunk_size, len(data))
+
+            with crt.sparse_norm_block(data, data_source, start, stop) as values:
+                with crt.sparse_norm_block(idxs, idxs_source, start, stop) as coordinates:
+                    inner_product += crt.sparse_inner_product(values, coordinates, factors)
+                    del coordinates, values
+
+    gram = np.ones((factors[0].shape[1], factors[0].shape[1]))
+
+    for W in factors:
+        gram *= W.T @ W
+
+    cpd_norm_squared = np.sum(gram)
+    error = Tsize**2 + cpd_norm_squared - 2 * inner_product
+
+    return np.sqrt(max(0.0, error)) / Tsize
 
 
 def unsort_dims(factors, ordering):
@@ -441,7 +496,6 @@ def make_options(options=None):
             self.display = 0
             self.profile = False
             self.epochs = 1
-            self.gpu = False
             self.svd_n_components = None
             self.out_of_core_tempdir = os.getcwd()
             self.conditioning = []
@@ -473,7 +527,9 @@ def make_options(options=None):
         temp_options.cg_factor = options.cg_factor   
     if 'cg_tol' in dir(options):
         temp_options.cg_tol = options.cg_tol 
-        
+
+    if 'bi_method_parameters' in dir(options):
+        temp_options.bi_method_parameters = list(options.bi_method_parameters)
     if 'bi_method' in dir(options):
         temp_options.bi_method_parameters[0] = options.bi_method
         # Set default maxiter for each possible algorithm (bicpd).
@@ -514,8 +570,6 @@ def make_options(options=None):
         temp_options.profile = options.profile
     if 'epochs' in dir(options):
         temp_options.epochs = options.epochs
-    if 'gpu' in dir(options):
-        temp_options.gpu = options.gpu
     if 'svd_n_components' in dir(options):
         temp_options.svd_n_components = options.svd_n_components
     if 'conditioning' in dir(options):
@@ -524,13 +578,6 @@ def make_options(options=None):
         temp_options.out_of_core_tempdir = options.out_of_core_tempdir
     if 'num_threads' in dir(options):
         temp_options.num_threads = options.num_threads
-
-    # If gpu is True, the variable mlsvd_method is set to 'gpu', which is a special strategy aiming to minimize the
-    # memory size of the data passed to the GPU. This strategy is based on the classic MLSVD method. In the case the
-    # user wants to use a specific MLSVD method, then the variable mlsvd_method should be passed to the function cpd.
-    # This is only valid for dense tensors. Sparse tensors has its own strategy which isn't affect by mlsvd_method.
-    if temp_options.gpu and 'mlsvd_method' not in dir(options):
-        temp_options.mlsvd_method = 'gpu'
     
     return temp_options
 

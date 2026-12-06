@@ -292,7 +292,7 @@ def compute_step(Tsize, T, Tl, reverse_norm, factors, orig_factors, data, x, y, 
     damp, inner_method, cg_maxiter, cg_factor, cg_tol, tol_jump, symm, factors_norm, fix_mode = inner_parameters
     profile = options.profile
     if type(inner_method) == list:
-        inner_method = inner_method[it]
+        inner_method = inner_method[it] if len(inner_method) > it else inner_method[-1]
 
     # Call the inner method.
     if inner_method == 'cg':
@@ -859,7 +859,6 @@ def hessian(factors, P1, P2, sum_dims):
     return H
 
 
-@njit(nogil=True)
 def compute_blocks(tmp2, factor, vec, dims, R, l, ll):
     """
     Auxiliary function for the hessian function. The computation of the rank one matrices between the factor matrices

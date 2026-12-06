@@ -70,7 +70,7 @@ def starting_point(T, Tsize, S, U, R, ordering, options, out_of_core=False):
             init_factors = [dot(U[l].T, initialization[ordering[l]]) for l in range(L)]
 
     elif initialization == 'random':
-        scale = (np.linalg.norm(S)**2 / (R * np.prod(dims)))**(1/(2*L))
+        scale = (np.linalg.norm(S)**2 / (R * mlinalg.multiply_dims(dims)))**(1/(2*L))
         init_factors = [scale * randn(dims[l], R) for l in range(L)]
 
     elif initialization == 'smart_random':
@@ -435,9 +435,10 @@ def clean_mode_l(factor, dim, R):
     Performs the cleaning stage for mode l.
     """
     
-    for i in range(dim):
-        for r in range(R):
+    for r in range(R):
+        scale = 1e-4 * norm(factor[:, r]) / sqrt(dim)
+        for i in range(dim):
             if factor[i, r] == 0.0:
-                factor[i, r] = 1e-4 * randn() * norm(factor)
+                factor[i, r] = scale * randn()
                 
     return factor
