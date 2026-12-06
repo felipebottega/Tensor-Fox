@@ -28,12 +28,6 @@ The only pre-requisite is to have **Python 3** installed. After this you just ne
 
     pip install TensorFox
 	
-### Tensor Fox Standalone Environment (only for Windows)
-
-If you prefer not to install Tensor Fox via pip, [this release](https://github.com/felipebottega/Tensor-Fox/releases/) provides a portable standalone environment with Python and all required dependencies already included. Simply extract the archive and follow the instructions in this release to start using Tensor Fox.
-
-The standalone environment is intended to simplify setup and provide a reproducible execution environment. It contains the exact dependency versions used during development, helping ensure consistent behavior across compatible Windows systems.
-
 ### Creating a tensor 
 
 Let's start importing Tensor Fox and other necessary modules.
