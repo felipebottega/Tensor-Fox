@@ -26,7 +26,38 @@ Tensor Fox is a high performance package of multilinear algebra and tensor routi
 
 The only pre-requisite is to have **Python 3** installed. After this you just need to run the following command within your env:
 
-    pip install TensorFox
+```
+pip install TensorFox
+```
+
+### MKL environment and Miniforge
+
+For optimal performance, we recommend using Tensor Fox with Intel MKL as the BLAS/LAPACK backend. Tensor Fox relies heavily on dense linear algebra operations, including matrix multiplications, QR factorizations, and singular value decompositions, even when processing sparse tensors. Our benchmarks indicate that MKL provides better performance than OpenBLAS, particularly on Intel processors. However, MKL is not required.
+
+To set up a Python environment with MKL using Miniforge on Linux (x86-64), follow these steps:
+
+```
+wget https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh
+bash Miniforge3-Linux-x86_64.sh
+conda create -n tfx_env -c conda-forge python=3.12 numpy scipy numba scikit-learn psutil threadpoolctl pandas matplotlib notebook ipython ipykernel pip "libblas=*=*_mkl" "liblapack=*=*_mkl"
+conda activate tfx_env
+```
+
+Then install Tensor Fox:
+
+```
+pip install TensorFox
+```
+
+To verify that MKL is configured correctly, run:
+
+```
+conda list | grep -E "^(numpy|scipy|libblas|liblapack|mkl) "
+```
+
+The build names of `libblas` and `liblapack` should end with `_mkl`.
+
+**Note:** tfx_env is the name of your Python environment. Feel free to choose a different name.
 	
 ### Creating a tensor 
 
