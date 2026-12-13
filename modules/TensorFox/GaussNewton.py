@@ -1,13 +1,13 @@
 """
- Gauss-Newton Module
- ===================
- This module implement the damped Gauss-Newton algorithm, with iterations performed with aid of the conjugate gradient 
- method.
+Gauss-Newton Module
+===================
+This module implement the damped Gauss-Newton algorithm, with iterations performed with aid of the conjugate gradient
+method.
 
- References
- ==========
- - K. Madsen, H. B. Nielsen, and O. Tingleff, Methods for Non-Linear Least Squares Problems, 2nd edition, Informatics
-   and Mathematical Modelling, Technical University of Denmark, 2004.
+References
+==========
+- K. Madsen, H. B. Nielsen, and O. Tingleff, Methods for Non-Linear Least Squares Problems, 2nd edition, Informatics
+  and Mathematical Modelling, Technical University of Denmark, 2004.
 """
 
 # Python modules
@@ -35,44 +35,61 @@ def dGN(T, factors, R, options):
     The Damped Gauss-Newton method is an iterative method, updating a point x at each iteration. The last computed x is
     gives an approximate CPD in flat form, and from this we have the components to form the actual CPD.
 
-    Inputs
-    ------
-    T: float array
-    factors: list of 2-D arrays
+    Parameters
+    ----------
+    T : float array
+
+    factors : list of 2-D arrays
         The factor matrices used as starting point.
-    R: int
+
+    R : int
         The desired rank of the approximating tensor.
-    options: class
+
+    options : class
         Class with the options. See the Auxiliar module documentation for more information.
 
-    Outputs
+    Returns
     -------
-    best_factors: list of 2-D arrays
+    best_factors : list of 2-D arrays
         The factor matrices of the approximated CPD of T.
-    step_sizes: float 1-D array
+
+    step_sizes : float 1-D array
         Distance between the computed points at each iteration.
-    errors: float 1-D array
-        Error of the computed approximating tensor at each iteration. 
-    improv: float 1-D array
+
+    errors : float 1-D array
+        Error of the computed approximating tensor at each iteration.
+
+    improv : float 1-D array
         Improvement of the error at each iteration. More precisely, the difference between the relative error of the
         current iteration and the previous one.
-    gradients: float 1-D array
+
+    gradients : float 1-D array
         Gradient of the error function at each iteration.
-    stop: 0, 1, 2, 3, 4, 5, 6 or 7
+
+    stop : 0, 1, 2, 3, 4, 5, 6 or 7
         This value indicates why the dGN function stopped. Below we summarize the cases.
-        0: errors[it] < tol. Relative error is small enough.
-        1: step_sizes[it] < tol_steps. Steps are small enough.
-        2: improv[it] < tol_improv. Improvement in the relative error is small enough.
-        3: gradients[it] < tol_grad. Gradient is small enough (infinity norm).
-        4: mean(abs(errors[it-k : it] - errors[it-k-1 : it-1]))/Tsize < 10*tol_improv. Average of the last
-            k = 1 + int(maxiter/10) relative errors is small enough. Keeping track of the averages is useful when the
-            errors improvements are just a little above the threshold for a long time. We want them above the threshold
-            indeed, but not too close for a long time.
-        5: limit of iterations reached.
-        6: dGN diverged.
-        7: Average improvement is too small compared to the average error.
-        8: no refinement was performed (this is not really a stopping condition, but it is necessary to indicate when
-        the program can't give a stopping condition in the refinement stage).
+
+        - ``0``: errors[it] < tol. Relative error is small enough.
+
+        - ``1``: step_sizes[it] < tol_steps. Steps are small enough.
+
+        - ``2``: improv[it] < tol_improv. Improvement in the relative error is small enough.
+
+        - ``3``: gradients[it] < tol_grad. Gradient is small enough (infinity norm).
+
+        - ``4``: mean(abs(errors[it-k : it] - errors[it-k-1 : it-1]))/Tsize < 10*tol_improv. Average of the last
+          k = 1 + int(maxiter/10) relative errors is small enough. Keeping track of the averages is useful when the
+          errors improvements are just a little above the threshold for a long time. We want them above the threshold
+          indeed, but not too close for a long time.
+
+        - ``5``: limit of iterations reached.
+
+        - ``6``: dGN diverged.
+
+        - ``7``: Average improvement is too small compared to the average error.
+
+        - ``8``: no refinement was performed (this is not really a stopping condition, but it is necessary to indicate when
+          the program can't give a stopping condition in the refinement stage).
     """
 
     # INITIALIZE RELEVANT VARIABLES 
@@ -162,7 +179,7 @@ def dGN(T, factors, R, options):
 
     if profile:
         end = time.time()
-        print(f"dGN preparation: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+        print(f"    [profile] dGN preparation: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
     if display > 1:
         if display == 4:
@@ -184,7 +201,7 @@ def dGN(T, factors, R, options):
                   '| {:^10}'.format('Predicted error'),
                   '| {:^10}'.format('# Inner iterations'))
 
-    error = cnv.cpd_error(Tl[0], factors[::-1] if reverse_norm else factors) / Tsize
+    error = cnv.cpd_error(Tl[0], factors[::-1] if reverse_norm else factors, Tsize=Tsize) / Tsize
 
     # START GAUSS-NEWTON ITERATIONS
 
@@ -310,7 +327,7 @@ def compute_step(Tsize, T, Tl, reverse_norm, factors, orig_factors, data, x, y, 
         y *= 0
         if profile:
             end = time.time()
-            print(f"dGN inner ALS iteration {it+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+            print(f"    [profile] dGN inner ALS iteration {it+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
         
     elif inner_method == 'direct':
         if profile:
@@ -318,7 +335,7 @@ def compute_step(Tsize, T, Tl, reverse_norm, factors, orig_factors, data, x, y, 
         y, grad, itn, residualnorm = direct(T, factors, data, y, damp)
         if profile:
             end = time.time()
-            print(f"dGN direct step {it+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+            print(f"    [profile] dGN direct step {it+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
     else:
         sys.exit("Wrong inner method name. Must be 'cg', 'cg_static', 'als' or 'direct'.")
@@ -340,15 +357,15 @@ def compute_step(Tsize, T, Tl, reverse_norm, factors, orig_factors, data, x, y, 
                 factors[l] = deepcopy(orig_factors[l])
     if profile:
         end = time.time()
-        print(f"dGN factor update iteration {it+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+        print(f"    [profile] dGN factor update iteration {it+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
     # Compute error.
     if profile:
         start = time.time()
-    error = cnv.cpd_error(Tl[0], factors[::-1] if reverse_norm else factors) / Tsize
+    error = cnv.cpd_error(Tl[0], factors[::-1] if reverse_norm else factors, Tsize=Tsize) / Tsize
     if profile:
         end = time.time()
-        print(f"dGN error iteration {it+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+        print(f"    [profile] dGN error iteration {it+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
     
     # Sometimes the step is too bad and increase the error by much. In this case we discard the computed step and
     # use the DogLeg method to compute the next step.
@@ -369,7 +386,7 @@ def compute_step(Tsize, T, Tl, reverse_norm, factors, orig_factors, data, x, y, 
                 denominator = model_reduction(old_factors, data, grad, x - old_x)
                 if profile:
                     end = time.time()
-                    print(f"dGN DogLeg iteration {it+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+                    print(f"    [profile] dGN DogLeg iteration {it+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
                 return factors, x, y, grad, itn, residualnorm, error, denominator
 
     if inner_method == 'als':
@@ -416,7 +433,7 @@ def cg(T, factors, data, y, damp, maxiter, tol, options, is_dogleg=False):
     y *= 0
     if profile:
         end = time.time()
-        print(f"CG Gram matrices and preconditioner: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+        print(f"    [profile] CG Gram matrices and preconditioner: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
     # Compute grad.
     if profile:
@@ -424,7 +441,7 @@ def cg(T, factors, data, y, damp, maxiter, tol, options, is_dogleg=False):
     grad = -compute_grad(T, factors, P1, g, N, gg, dims, sum_dims)
     if profile:
         end = time.time()
-        print(f"CG gradient: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+        print(f"    [profile] CG gradient: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
     # Compute J^T*J*grad.
     if profile:
@@ -436,7 +453,7 @@ def cg(T, factors, data, y, damp, maxiter, tol, options, is_dogleg=False):
     JT_J_grad = matvec(factors, P2, P_VT_W, result, result_tmp, JT_J_grad, A, B, dims, sum_dims)
     if profile:
         end = time.time()
-        print(f"CG Gauss-Newton matrix-gradient product: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+        print(f"    [profile] CG Gauss-Newton matrix-gradient product: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
     # Compute initial variables for CG.        
     residual_cg = M * grad
@@ -455,7 +472,7 @@ def cg(T, factors, data, y, damp, maxiter, tol, options, is_dogleg=False):
                                          Gamma, damp, z, residual_cg, residualnorm, y, tol, maxiter, dims, sum_dims)
     if profile:
         end = time.time()
-        print(f"CG iterations: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+        print(f"    [profile] CG iterations: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
     condition_numbers(factors, damp, options, P1, P2, sum_dims, Gamma, M, is_dogleg)
 
@@ -676,8 +693,8 @@ def update_delta(delta, gain_ratio, step_size):
 
 
 def gramians(factors, Gr, P1, P2):
-    """ 
-    Computes all Gramian matrices of the factor matrices. Also it computes all Hadamard products between the 
+    """
+    Computes all Gramian matrices of the factor matrices. Also it computes all Hadamard products between the
     different Gramians.
     """
 
@@ -769,7 +786,7 @@ def precond(Gamma, P1, M, damp, dims, sum_dims):
     """
     This function constructs a preconditioner in order to accelerate the Conjugate Gradient function. It is a diagonal
     preconditioner designed to make Jf^T*J + damp*Gamma a unit diagonal matrix. Since the matrix is diagonally dominant,
-    the result will be close to the identity matrix (the equalize function does that). Therefore, it will have its 
+    the result will be close to the identity matrix (the equalize function does that). Therefore, it will have its
     eigenvalues clustered together.
     """
 
@@ -879,7 +896,7 @@ def compute_dogleg_steps(Tsize, T, Tl, reverse_norm, factors, data, x, y, damp, 
     """
 
     factors = cnv.x2cpd(x, factors, eq=False)
-    error = cnv.cpd_error(Tl[0], factors[::-1] if reverse_norm else factors) / Tsize
+    error = cnv.cpd_error(Tl[0], factors[::-1] if reverse_norm else factors, Tsize=Tsize) / Tsize
 
     count = 0
     best_x = x.copy()
@@ -908,7 +925,7 @@ def compute_dogleg_steps(Tsize, T, Tl, reverse_norm, factors, data, x, y, damp, 
         x = concatenate([factors[l].flatten('F') for l in range(len(factors))])
 
         # Compute error.
-        error = cnv.cpd_error(Tl[0], factors[::-1] if reverse_norm else factors) / Tsize
+        error = cnv.cpd_error(Tl[0], factors[::-1] if reverse_norm else factors, Tsize=Tsize) / Tsize
 
         # Update gain ratio.
         gain_ratio = update_gain_ratio(old_error, error, Tsize, denominator)

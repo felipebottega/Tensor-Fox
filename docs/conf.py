@@ -25,3 +25,7 @@ apidoc_modules = [
 
 exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
 myst_enable_extensions = ["dollarmath", "amsmath"]
+napoleon_custom_sections = [
+    ("Inputs", "params_style"),
+    ("Outputs", "returns_style"),
+]

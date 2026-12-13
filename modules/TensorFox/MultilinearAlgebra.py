@@ -26,9 +26,6 @@ import numpy as np
 from numpy import dot, zeros, empty, float64, array, sort, ceil, identity, argmax, inf, sqrt, arange
 from numpy.linalg import norm, svd
 import scipy as scp
-import multiprocessing
-import multiprocessing.pool
-from functools import partial
 from scipy.sparse import csr_matrix, coo_matrix
 from numba import njit, prange, types, get_num_threads
 from numba.typed import List
@@ -41,20 +38,31 @@ import TensorFox.Conversion as cnv
 import TensorFox.Critical as crt
 
 
+SPARSE_CORE_BLOCK_SIZE = 2000000
+
+# Conservative cost model for the adaptive sparse core contraction (plan_guarded).
+# Costs are approximate multiply-add equivalents, not measured execution times.
+_CORE_PLAN_CALL_COST = 600000
+_CORE_PLAN_SORT_COST = 12.0
+_CORE_PLAN_MARGIN = 1.35
+
+
 def multilin_mult_cpd(U, W, dims):
-    """    
-    Performs the multilinear multiplication (U[0],...,U[L-1])*(W[0], ..., W[L-1])*I = (U[0]*W[0],...,U[L-1]*W[L-1])*I, 
+    """
+    Performs the multilinear multiplication (U[0],...,U[L-1])*(W[0], ..., W[L-1])*I = (U[0]*W[0],...,U[L-1]*W[L-1])*I,
     where I.shape = dims = (W[0].shape[1],...,W[L-1].shape[1]) are the size of the columns of the W's.
 
-    Inputs
-    ------
-    U: list of 2-D arrays
-    W: list of 2-D arrays
-    dims: list of ints
+    Parameters
+    ----------
+    U : list of 2-D arrays
 
-    Outputs
+    W : list of 2-D arrays
+
+    dims : list of ints
+
+    Returns
     -------
-    S: float array
+    S : float array
         S is the resulting multidimensional of the mentioned multiplication.
     """
 
@@ -72,22 +80,24 @@ def multilin_mult_cpd(U, W, dims):
 
 
 def multilin_mult(UT, T1, dims):
-    """    
-    Performs the multilinear multiplication (U[0]^T,...,U[L-1]^T)*T, where U[i]^T is the transpose of U[i], 
+    """
+    Performs the multilinear multiplication (U[0]^T,...,U[L-1]^T)*T, where U[i]^T is the transpose of U[i],
     dims = T.shape. We need the first unfolding T1 of T to start the computations. To understand better why
-    the method to obtain S works you can read example 2.1.13 in the PhD Thesis mentioned above. 
+    the method to obtain S works you can read example 2.1.13 in the PhD Thesis mentioned above.
 
-    Inputs
-    ------
-    UT: list of 2-D arrays
-    T1: 2-D array
+    Parameters
+    ----------
+    UT : list of 2-D arrays
+
+    T1 : 2-D array
         First unfolding of T.
-    dims: list of ints
+
+    dims : list of ints
         Dimension of T.
 
-    Outputs
+    Returns
     -------
-    S: float array
+    S : float array
         S is the resulting multidimensional of the multilinear multiplication (U[0]^T,...,U[L-1]^T)*T.
     """
 
@@ -109,23 +119,26 @@ def multilin_mult(UT, T1, dims):
             
 def sparse_multilin_mult(UT, data, idxs, dims, profile=False):
     """
-    Performs the multilinear multiplication (U[0]^T,...,U[L-1]^T)*T, where U[i]^T is the transpose of U[i], 
-    dims = T.shape and T is sparse. 
+    Performs the multilinear multiplication (U[0]^T,...,U[L-1]^T)*T, where U[i]^T is the transpose of U[i],
+    dims = T.shape and T is sparse.
 
-    Inputs
-    ------
-    U: list of 2-D arrays
-    data: float 1-D arrays
+    Parameters
+    ----------
+    U : list of 2-D arrays
+
+    data : float 1-D arrays
         data[i] is the nonzero value of the tensor T at index idxs[i, :].
-    idxs: int 2-D array
+
+    idxs : int 2-D array
         Let nnz be the number of nonzero entries of the tensor T. Then idxs is an array of shape (nnz, L) such that
         idxs[i, :] is the index of the i-th nonzero entry.
-    dims: list or tuple
+
+    dims : list or tuple
         The dimensions (shape) of the tensor T.
 
-    Outputs
+    Returns
     -------
-    S: float array
+    S : float array
         S is the resulting multidimensional array of the multilinear multiplication (U[0]^T,...,U[L-1]^T)*T.
     """
 
@@ -139,16 +152,17 @@ def multirank_approx(T, multi_rank, options):
     """
     This function computes an approximation of T with multilinear rank = multi_rank. Truncation the core tensor of the
     MLSVD doesn't gives the best low multirank approximation, but gives very good approximations.
-    
-    Inputs
-    ------
-    T: float array
-    multi_rank: list of int
+
+    Parameters
+    ----------
+    T : float array
+
+    multi_rank : list of int
         The desired low multilinear rank.
-        
-    Outputs
+
+    Returns
     -------
-    T_approx: float array
+    T_approx : float array
         The approximating tensor with multilinear rank = multi_rank.
     """
     
@@ -177,8 +191,8 @@ def multirank_approx(T, multi_rank, options):
 @njit(nogil=True)
 def kronecker(A, B):
     """
-    Computes the Kronecker product between A and B. We must have M.shape = (a1*b1, a2*b2), where A.shape = (a1, a2) and 
-    B.shape = (b1, b2). 
+    Computes the Kronecker product between A and B. We must have M.shape = (a1*b1, a2*b2), where A.shape = (a1, a2) and
+    B.shape = (b1, b2).
     """
 
     a1, a2 = A.shape
@@ -195,7 +209,7 @@ def kronecker(A, B):
 @njit(nogil=True, parallel=True)
 def khatri_rao(A, B, M):
     """
-    Computes the Khatri-Rao product between A and B. We must have M.shape = (a1*b1, a2), where A.shape = (a1, a2) and 
+    Computes the Khatri-Rao product between A and B. We must have M.shape = (a1*b1, a2), where A.shape = (a1, a2) and
     B.shape = (b1, b2), with a2 == b2. This function makes the computation of A ⊙ B row by row, starting at the top.
     """
 
@@ -338,9 +352,9 @@ def khatri_rao_factors(factors):
 
 def compute_error(T, Tsize, S, U, dims, use_multilin_mult=False):
     """
-    Compute relative error between T and (U_1,...,U_L)*S, where dims is the shape of S. 
-    In the sparse case and big tensors, the functions uses the fast method: the squared relative error equals 
-    (|T|^2 - |S|^2)/|T|^2 for orthonormal compression factors.
+    Compute relative error between T and (U_1,...,U_L)*S, where dims is the shape of S.
+    In the sparse case and big tensors, the functions uses the fast method: the squared relative error equals
+    :math:`\\frac{\\|T\\|_F^2-\\|S\\|_F^2}{\\|T\\|_F^2}` for orthonormal compression factors.
     """
 
     if use_multilin_mult:
@@ -385,14 +399,14 @@ def rank1_terms_list(factors):
     coordinates, of thr CPD given by factors, and let rank1_terms = [T_1, T_2, ..., T_R] be the output of this function.
     Then we have that T_1 + T_2 + ... + T_R = T.
 
-    Inputs
-    ------
-    factors: list of float 2-D ndarrays with shape (dims[i], R) each
+    Parameters
+    ----------
+    factors : list of float 2-D ndarrays with shape (dims[i], R) each
         The CPD factors of some tensor.
 
-    Outputs
+    Returns
     -------
-    rank1_terms: list of float ndarrays
+    rank1_terms : list of float ndarrays
         Each tensor rank1_terms[r] is the r-th rank-1 term of the given CPD.
     """
 
@@ -418,17 +432,19 @@ def rank1(X, Y, Z, m, n, R, k):
     Computes the k-th slice of each rank 1 term of the CPD given by X, Y, Z.  By doing this for all R terms we have a
     tensor with R slices, each one representing a rank-1 term of the original CPD.
 
-    Inputs
-    ------
-    X, Y, Z: 2-D float array
+    Parameters
+    ----------
+    X, Y, Z : 2-D float array
         The CPD factors of some third order tensor.
-    m, n, p, R: int
-    k: int
+
+    m, n, p, R : int
+
+    k : int
         Slice we want to compute.
 
-    Outputs
+    Returns
     -------
-    rank1_slices: 3-D float array
+    rank1_slices : 3-D float array
         Each matrix rank1_slices[:, :, l] is the k-th slice associated with the l-th factor in the CPD of some tensor.
     """
 
@@ -449,24 +465,27 @@ def forward_error(orig_factors, approx_factors):
     Let T = T_1 + T_2 + ... + T_R be the decomposition of T as sum of rank-1 terms and let
     T_approx = T_approx_1 + T_approx_2 + ... + T_approx_R be the decomposition of T_approx as sum of R terms. Supposedly
     T_approx is obtained after the cpd function call. The ordering of the rank-1 terms of T_approx can be permuted freely
-    without changing the tensor. While |cpd2tens(T) - cpd2tens(T_approx)| is the backward error of the CPD computation 
-    problem, we have that min_s sqrt( |T_1 - T_approx_s(1)|^2 + ... + |T_R - T_approx_s(R)|^2 ) is the forward error of 
+    without changing the tensor. While :math:`\\|\\operatorname{cpd2tens}(T)-\\operatorname{cpd2tens}(T_{\\mathrm{approx}})\\|_F` is the backward error of the CPD computation
+    problem, we have that :math:`\\min_{s\\in S_R}\\sqrt{\\sum_{r=1}^R\\|T_r-T_{\\mathrm{approx},s(r)}\\|_F^2}` is the forward error of
     the problem, where s is an element of the permutation group S_R.
 
-    Inputs
-    ------
-    orig_factors: list of arrays
+    Parameters
+    ----------
+    orig_factors : list of arrays
         The elements of the list are the factor matrices of the original tensor.
-    approx_factors: list of arrays
+
+    approx_factors : list of arrays
         The elements of the list are the factor matrices of the approximated tensor.
 
-    Outputs
+    Returns
     -------
-    best_error: float
+    best_error : float
         Relative error of the best permutation found.
-    best_factors: list
+
+    best_factors : list
         List with the new factor matrices of the best permutation.
-    best_s: list
+
+    best_s : list
         The indexes of the best permutation found.
     """
 
@@ -508,18 +527,20 @@ def cpd_error_lower_bound(S, R):
     """
     Compute a lower bound for the relative error of a rank-R CPD using the Eckart-Young theorem on each tensor unfolding.
 
-    Inputs
-    ------
-    S: float array
+    Parameters
+    ----------
+    S : float array
         Tensor to be approximated.
-    R: int
+
+    R : int
         CPD rank.
 
-    Outputs
+    Returns
     -------
-    lower_bound: float
+    lower_bound : float
         Lower bound for the relative CPD error.
-    bounds: float 1-D array
+
+    bounds : float 1-D array
         Lower bounds associated with each tensor mode.
     """
 
@@ -548,26 +569,28 @@ def cpd_error_lower_bound(S, R):
 
 def estimate_cpd_error(Tsize, sigmas, R, dims):
     """
-    Estimates the lower bound for the relative error of a rank-R CPD using the singular values computed during the 
+    Estimates the lower bound for the relative error of a rank-R CPD using the singular values computed during the
     MLSVD. This estimate is not a rigorous lower bound when sequential compression or approximate SVDs are used.
     Numerical cancellation may produce inaccurate estimates near the square root of machine precision.
 
-    Inputs
+    Parameters
     ----------
     Tsize : float
         Frobenius norm of the original tensor.
+
     sigmas : list
         Singular values computed for each mode during the MLSVD.
+
     R : int
         CPD rank.
+
     dims : tuple, list or array
         Dimensions of the original tensor.
 
-    Outputs
+    Returns
     -------
     error : float
         Estimated lower bound for the relative CPD error. Returns NaN if insufficient singular values are available.
-
     """
 
     if Tsize == 0:
@@ -603,22 +626,22 @@ def sparse_dot(A):
     Before performing the multiplication, the function removes all empty columns of A by remapping the indices of its
     nonzero entries to a consecutive range. This produces a smaller matrix B such that B * B.T = A * A.T.
 
-    This compression is particularly useful for sparse tensor unfoldings, which may have an extremely large number of 
-    columns but relatively few nonzero entries. By eliminating empty columns, the function avoids excessive memory 
+    This compression is particularly useful for sparse tensor unfoldings, which may have an extremely large number of
+    columns but relatively few nonzero entries. By eliminating empty columns, the function avoids excessive memory
     allocation during SciPy's sparse matrix multiplication.
 
-    The resulting Gram matrix is returned in CSR format, preserving its sparsity. However, the Gram matrix itself may 
-    be dense if many rows of A share nonzero column positions. In that case, memory consumption can still grow 
+    The resulting Gram matrix is returned in CSR format, preserving its sparsity. However, the Gram matrix itself may
+    be dense if many rows of A share nonzero column positions. In that case, memory consumption can still grow
     quadratically with the number of rows.
 
-    Inputs
-    ------
-    A: csr matrix
+    Parameters
+    ----------
+    A : csr matrix
         Sparse matrix of shape (m, n).
 
-    Outputs
+    Returns
     -------
-    G: csr matrix
+    G : csr matrix
         Gram matrix of shape (m, m), equal to A * A.T.
     """
 
@@ -650,19 +673,24 @@ def accumulate_sparse_core(core, data, idxs, U, ordering, first_offset=0):
     """
     Accumulate sparse entries into a dense compressed tensor, reusing partial products.
 
-    Inputs
-    ------
-    core: float array
+    Parameters
+    ----------
+    core : float array
         Dense core updated in place.
-    data: float 1-D array
+
+    data : float 1-D array
         Values of one block of nonzeros.
-    idxs: integer 2-D array
+
+    idxs : integer 2-D array
         Coordinates of the same block in the original mode order.
-    U: list of float 2-D arrays
+
+    U : list of float 2-D arrays
         Transposed compression matrices in logical mode order.
-    ordering: integer 1-D array
+
+    ordering : integer 1-D array
         Index columns corresponding to the logical modes.
-    first_offset: int
+
+    first_offset : int
         Starting row of the first compression mode for a disjoint output slab.
     """
 
@@ -720,186 +748,648 @@ def accumulate_sparse_core(core, data, idxs, U, ordering, first_offset=0):
 
 @njit(nogil=True, parallel=True)
 def accumulate_sparse_core_parallel(core, data, idxs, U, ordering, workers):
-    """Accumulate disjoint output slabs without replicating the dense core."""
+    """
+    Accumulate disjoint output slabs without replicating the dense core.
+    """
+
     for t in prange(workers):
         first = t*core.shape[0]//workers
         last = (t+1)*core.shape[0]//workers
         accumulate_sparse_core(core[first:last], data, idxs, U, ordering, first)
 
 
-@njit(nogil=True, parallel=True)
-def add_core_slice(core, B, weights, first, second):
-    """Accumulate a weighted tile without allocating a broadcast copy of the core."""
-    for i in prange(B.shape[0]):
-        for j in range(B.shape[1]):
-            v = B[i, j]
-            for k in range(len(weights)):
-                core[first+i, second+j, k] += v*weights[k]
+def fragmented_core_slices(idxs, free_column, free_dim, block_size, ranks, free_mode=None):
+    """
+    Check whether reusing a sorted file can eliminate substantial repeated slice contractions.
+    Inspect adjacent input windows at the beginning, middle and end. A globally grouped input has at most one
+    common slice across a boundary. Reuse is worthwhile when the estimated saved dense core updates in a sampled
+    pair exceed an estimate of the intermediate compound-row work for that pair. This is a conservative work estimate,
+    not a prediction of elapsed time. Also extrapolate the sampled group counts when repeated slices may be far
+    apart rather than in adjacent windows. All reads and coordinate arrays are bounded by the input window.
+    """
+
+    n = len(idxs)
+    if n <= block_size or min(ranks) <= 0:
+        return False
+    nblocks = (n+block_size-1)//block_size
+    boundaries = sorted({1, nblocks//2, nblocks-1})
+    core_size = multiply_dims(ranks)
+    # Compound ranks, rather than a single mode rank, bound the cost of the intermediate rows.
+    # The free logical mode is provided independently of the physical coordinate column.
+    if free_mode is None:
+        free_mode = min(range(len(ranks)), key=lambda j: ranks[j])
+    _, _, pa, pb = core_partition([j for j in range(len(ranks)) if j != free_mode], ranks)
+    row_cost = max(pa, pb)
+    counts, ranges = {}, {}
+    with ExitStack() as stack:
+        source = crt.sparse_norm_source(idxs, stack)
+        for boundary in boundaries:
+            mid = boundary*block_size
+            end = min(n, mid+block_size)
+            with crt.sparse_norm_block(idxs, source, mid-block_size, mid) as coords:
+                left = np.unique(coords[:, free_column])
+                del coords
+            with crt.sparse_norm_block(idxs, source, mid, end) as coords:
+                right = np.unique(coords[:, free_column])
+                del coords
+            counts[boundary-1], counts[boundary] = len(left), len(right)
+            ranges[boundary-1], ranges[boundary] = (left[0], left[-1]), (right[0], right[-1])
+            if left[-1] <= right[0] or right[-1] <= left[0]:
+                # At most one shared slice, even if the original file is ordered in reverse.
+                continue
+            shared = len(np.intersect1d(left, right, assume_unique=True))
+            if max(0, shared-1)*core_size >= (block_size+end-mid)*row_cost:
+                return True
+    # Ordered, disjoint sampled ranges are evidence against fragmentation. Otherwise the sampled group count
+    # estimates how many groups the original contraction will process, even if repeats are not adjacent.
+    ordered_ranges = [ranges[j] for j in sorted(ranges)]
+    if (all(a[1] <= b[0] for a, b in zip(ordered_ranges, ordered_ranges[1:])) or
+            all(a[0] >= b[1] for a, b in zip(ordered_ranges, ordered_ranges[1:]))):
+        return False
+    # The sorted path processes at most free_dim distinct slices, plus one split at each block boundary.
+    # Use integer arithmetic and the original mode dimension as a conservative bound on distinct slices.
+    saved = sum(counts.values())*nblocks - (int(free_dim)+nblocks-1)*len(counts)
+    return saved > 0 and saved*core_size >= n*row_cost*len(counts)
 
 
-def sparse_core_slice(temporary, Ua, Ub, Uc, identity, coords, values, selected, c, a, b, budget):
-    """Contract one sparse slice with bounded dense row and rank tiles."""
-    rows = coords[selected, a]
-    cols = coords[selected, b]
-    unique_rows, inverse = np.unique(rows, return_inverse=True)
-    ra, rb = Ua.shape[1], Ub.shape[1]
-    units = max(1, budget//8)
-    # Use the full rank tile when possible. Otherwise split the output ranks
-    # as well as active rows, rather than allocating an oversized dense product.
-    tile_a = min(ra, max(1, units//4))
-    tile_b = min(rb, max(1, units//(4*tile_a)))
-    max_rows = max(1, units//(4*(tile_a+tile_b)))
-    if len(unique_rows) > max_rows:
-        row_order = np.argsort(inverse, kind='stable')
-        ordered_inverse = inverse[row_order]
+def core_partition(modes, ranks):
+    """
+    Balance the products of retained ranks on the two sides of a contraction.
+    """
+
+    a, b = [], []
+    pa = pb = 1
+    for j in sorted(modes, key=lambda j: (-ranks[j], j)):
+        if pa <= pb:
+            a.append(j)
+            pa *= ranks[j]
+        else:
+            b.append(j)
+            pb *= ranks[j]
+    return a, b, pa, pb
+
+
+def core_workspace(available, data, idxs, L, block_size):
+    """
+    Reserve separate budgets for input blocks and contraction intermediates.
+    """
+
+    budget = min(2*1024**3, int(max(0, available)*0.1))
+    if budget < 4096:
+        return budget, 0, 0
+    sparse_budget = min(512*1024**2, budget//3)
+    # Include mapped pages, coordinate copies, sorting and np.unique workspace.
+    row_bytes = 192 + L*(3*idxs.dtype.itemsize+24) + 3*data.dtype.itemsize
+    window = min(int(block_size), max(1, sparse_budget//row_bytes))
+    return budget, window, budget-sparse_budget
+
+
+def core_grouping_worthwhile(idxs, free_column, window):
+    """
+    Estimate whether enough entries share a slice to amortize grouping.
+    """
+
+    if len(idxs) == 0 or window < 1:
+        return False
+    n = len(idxs)
+    width = min(n, window)
+    # The full window is used, not a small random sample that changes occupancy.
+    groups = total = 0
+    with ExitStack() as stack:
+        source = crt.sparse_norm_source(idxs, stack)
+        for lo in sorted({0, (n-width)//2, n-width}):
+            with crt.sparse_norm_block(idxs, source, lo, lo+width) as coords:
+                groups += len(np.unique(coords[:, free_column]))
+                total += len(coords)
+                del coords
+    return total >= 8*groups
+
+
+@njit(nogil=True, fastmath={'contract'})
+def core_scatter_factor(out, values, inverse, factor, columns, first):
+    """
+    Accumulate a sparse-times-dense product without constructing CSR matrices.
+    """
+
+    for k in range(len(values)):
+        i = inverse[k]
+        c = columns[k]
+        v = np.float64(values[k])
+
+        for j in range(out.shape[1]):
+            out[i, j] += v*np.float64(factor[c, first+j])
+
+
+@njit(nogil=True, fastmath={'contract'})
+def core_scatter_rows(out, values, inverse, rows):
+    for k in range(len(values)):
+        i = inverse[k]
+        v = np.float64(values[k])
+
+        for j in range(rows.shape[1]):
+            out[i, j] += v*rows[k, j]
+
+
+@njit(nogil=True)
+def core_product_tile(U, coords, modes, ranks, first, last):
+    """Gather a tile of the composite Kronecker rows without forming full rows."""
+    out = np.empty((len(coords), last-first), dtype=np.float64)
+    digits = np.empty(len(modes), dtype=np.int64)
+    for j in range(last-first):
+        q = first+j
+        for k in range(len(modes)-1, -1, -1):
+            digits[k] = q % ranks[modes[k]]
+            q //= ranks[modes[k]]
+        for i in range(len(coords)):
+            v = 1.0
+            for k in range(len(modes)):
+                m = modes[k]
+                v *= U[m][coords[i, m], digits[k]]
+            out[i, j] = v
+    return out
+
+
+def core_product_rows(U, coords, modes, ranks, first, last, full, matrices):
+    if not modes:
+        return np.ones((len(coords), 1), dtype=np.float64)
+    if len(modes) == 1:
+        j = modes[0]
+        return np.asarray(U[j][coords[:, j], first:last], dtype=np.float64)
+    if first != 0 or last != full:
+        if matrices is not None:
+            return core_product_tile(matrices, coords, np.asarray(modes, dtype=np.int64), ranks, first, last)
+        # Mixed or non-float64 input factors: gather only the requested columns.
+        q = np.arange(first, last, dtype=np.int64)
+        p = np.ones((len(coords), last-first), dtype=np.float64)
+        for j in reversed(modes):
+            digits = q % ranks[j]
+            q //= ranks[j]
+            p *= U[j][coords[:, j, None], digits[None, :]]
+        return p
+    p = np.asarray(U[modes[0]][coords[:, modes[0]]], dtype=np.float64)
+    for j in modes[1:]:
+        p = (p[:, :, None]*U[j][coords[:, j], None, :]).reshape(len(coords), -1)
+    return p
+
+
+def core_unique_coordinates(coords, modes, dims):
+    """
+    Deduplicate compound coordinates, without integer overflow.
+    """
+
+    if not modes:
+        return coords[:1], np.zeros(len(coords), dtype=np.intp)
+    if multiply_dims([dims[j] for j in modes]) <= np.iinfo(np.int64).max:
+        keys = coords[:, modes[0]].astype(np.int64, copy=True)
+        for j in modes[1:]:
+            keys *= int(dims[j])
+            keys += coords[:, j].astype(np.int64, copy=False)
+        _, first, inverse = np.unique(keys, return_index=True, return_inverse=True)
     else:
-        row_order = None
-    for begin in range(0, len(unique_rows), max_rows):
-        end = min(begin+max_rows, len(unique_rows))
-        nr = end-begin
-        if row_order is None:
-            rr, cc, vv = inverse, cols, values[selected]
+        _, first, inverse = np.unique(coords[:, modes], axis=0, return_index=True, return_inverse=True)
+    return coords[first], inverse.reshape(-1)
+
+
+def core_contract(U, coords, vals, a, b, dims, ranks, alo, ahi, blo, bhi, pa, pb, matrices):
+    """
+    Contract a bounded set of entries using sparse accumulation or GEMM.
+    """
+
+    def rows(c, modes, lo, hi, full):
+        return core_product_rows(U, c, modes, ranks, lo, hi, full, matrices)
+
+    def compressed(c, inverse, left, right, llo, lhi, rlo, rhi, lp, rp):
+        D = np.zeros((len(c), rhi-rlo), dtype=np.float64)
+        if len(right) == 1:
+            j = right[0]
+            core_scatter_factor(D, vals, inverse, U[j], coords[:, j], rlo)
         else:
-            lo, hi = np.searchsorted(ordered_inverse, [begin, end])
-            group = row_order[lo:hi]
-            rr, cc, vv = inverse[group]-begin, cols[group], values[selected[group]]
-        # The usual full-width product can reuse Ub directly. For rank tiling,
-        # compact the slice columns to avoid copying all of Ub for each tile.
-        if tile_b == rb and Ub.flags.c_contiguous:
-            A = coo_matrix((vv, (rr, cc)), shape=(nr, Ub.shape[0])).tocsr()
-            active_cols = None
-            width_b = rb
-        else:
-            active_cols, ci = np.unique(cc, return_inverse=True)
-            A = coo_matrix((vv, (rr, ci)), shape=(nr, len(active_cols))).tocsr()
-            del ci
-            # Reserve space for the gathered Ub tile as well as the products.
-            width_b = min(tile_b, max(1, (units-nr*tile_a)//(len(active_cols)+nr+tile_a)))
-        del rr, cc, vv
-        for j in range(0, rb, width_b):
-            je = min(rb, j+width_b)
-            if active_cols is None:
-                D = A @ Ub
+            core_scatter_rows(D, vals, inverse, rows(coords, right, rlo, rhi, rp))
+        return rows(c, left, llo, lhi, lp).T @ D
+
+    if len(vals) >= 32:
+        ca, ia = core_unique_coordinates(coords, a, dims)
+        if len(ca) <= 0.7*len(vals):
+            return compressed(ca, ia, a, b, alo, ahi, blo, bhi, pa, pb)
+        del ca, ia
+        cb, ib = core_unique_coordinates(coords, b, dims)
+        if len(cb) <= 0.7*len(vals):
+            return compressed(cb, ib, b, a, blo, bhi, alo, ahi, pb, pa).T
+        del cb, ib
+    A = rows(coords, a, alo, ahi, pa)
+    B = rows(coords, b, blo, bhi, pb)
+    B *= vals[:, None]
+    return A.T @ B
+
+
+def _core_early_contract(U, coords, vals, a, b, dims, ranks, alo, ahi, blo, bhi,
+                         pa, pb, matrices, dense_budget, entry_window):
+    """Group compound coordinates before imposing a bound on dense rows.
+    Sparse adjacency is local to one input window, never full tensor size.
+    """
+    n = len(vals)
+    wa, wb = ahi-alo, bhi-blo
+    def local():
+        if n <= entry_window:
+            return core_contract(U,coords,vals,a,b,dims,ranks,alo,ahi,blo,bhi,pa,pb,matrices)
+        C = np.zeros((wa,wb),dtype=np.float64)
+        for lo in range(0,n,entry_window):
+            hi = min(n,lo+entry_window)
+            C += core_contract(U,coords[lo:hi],vals[lo:hi],a,b,dims,ranks,alo,ahi,blo,bhi,pa,pb,matrices)
+        return C
+
+    prefer_early = _core_prefer_early(coords,a,b,dims,wa,wb,entry_window)
+    check_planes = False
+    if not prefer_early:
+        # A local contraction materializes and accumulates a dense plane for
+        # every entry chunk. The sampled arithmetic model can miss this cost.
+        # Reconsider only when either CSR orientation can reuse a full factor.
+        chunks = (n+entry_window-1)//entry_window
+        if (n >= 512 and chunks > 1 and len(a) == len(b) == 1
+                and alo == blo == 0 and ahi == pa and bhi == pb
+                and all(U[j].dtype == np.float64 and U[j].flags.c_contiguous for j in (a[0],b[0]))):
+            # Approximate cost units: one plane accumulation reads two arrays
+            # and writes one. Compare this traffic proxy with the existing
+            # grouping-cost proxy; these are not calibrated execution times.
+            plane_cost = 3*wa*wb
+            sort_cost = _CORE_PLAN_SORT_COST*n*(1+len(dims)+np.log2(max(2,n)))
+            check_planes = plane_cost*(chunks-1) > sort_cost
+        if not check_planes:
+            return local()
+    ca, ia = core_unique_coordinates(coords, a, dims)
+    cb, ib = core_unique_coordinates(coords, b, dims)
+    # Estimate arithmetic, including gathering compound rows; compare both orientations.
+    direct_cost = n*(wa*wb + wa*max(1,len(a)) + wb*max(1,len(b)))
+    cost_a = n*wb + len(ca)*wa*(wb+max(1,len(a))) + len(cb)*wb*max(1,len(b))
+    cost_b = n*wa + len(cb)*wb*(wa+max(1,len(b))) + len(ca)*wa*max(1,len(a))
+    # Direct path is still bounded and avoids sorting the entries a second time.
+    if n < 32 or min(cost_a,cost_b) >= 0.85*direct_cost:
+        del ca, ia, cb, ib
+        return local()
+    flip = cost_b < cost_a
+    if check_planes:
+        # Use the exact occupancy and the existing memory-bounded slab size,
+        # not the optimistic assumption that early needs just one GEMM.
+        left, right, rows = (wb,wa,len(cb)) if flip else (wa,wb,len(ca))
+        cap = max(1,max(1,dense_budget//4)//(8*(2*left+3*right)))
+        slabs = (rows+cap-1)//cap
+        if plane_cost*max(0,chunks-slabs) <= sort_cost:
+            del ca, ia, cb, ib
+            return local()
+    if flip:
+        ca, cb, ia, ib = cb, ca, ib, ia
+        a,b,alo,ahi,blo,bhi,pa,pb,wa,wb = b,a,blo,bhi,alo,ahi,pb,pa,wb,wa
+    # The outer routine reserves planes, batch accumulators and output tiles.
+    # Use a conservative quarter of its dense budget for gathered rows and D.
+    work = max(1,dense_budget//4)
+    rows_cap = max(1,work//(8*(2*wa+3*wb)))
+    # Additional dense gather is bounded independently of the row slab.
+    entries_cap = max(1,min(n,work//(8*(3*wb+max(wa,wb)+4*len(dims)+16))))
+    full_right = (len(b)==1 and blo==0 and bhi==pb and U[b[0]].dtype==np.float64
+                  and U[b[0]].flags.c_contiguous)
+    use_csr = n >= 512 and (full_right or (len(cb) <= 0.5*n and wb >= 128))
+    if use_csr and full_right and len(ca)<=rows_cap:
+        # CSR construction performs the row grouping itself; no argsort of ia.
+        X=coo_matrix((np.asarray(vals,dtype=np.float64),(ia,coords[:,b[0]])),
+                     shape=(len(ca),U[b[0]].shape[0])).tocsr()
+        D=X @ U[b[0]]
+        A=core_product_rows(U,ca,a,ranks,alo,ahi,pa,matrices)
+        C=A.T @ D
+        return C.T if flip else C
+    # Only the left rows need sorting; all entries of one row stay together.
+    perm=np.argsort(ia,kind='stable')
+    bounds=np.r_[0,np.cumsum(np.bincount(ia,minlength=len(ca)),dtype=np.int64)]
+    C=np.zeros((wa,wb),dtype=np.float64)
+    for lo in range(0,len(ca),rows_cap):
+        hi = min(len(ca),lo+rows_cap)
+        D = np.zeros((hi-lo,wb),dtype=np.float64)
+        start,end = int(bounds[lo]),int(bounds[hi])
+        # For a complete contiguous singleton factor, sparse matmul reuses U directly.
+        # No dense gather proportional to the number of nonzeros is needed.
+        chunk = end-start if use_csr and full_right else entries_cap
+        for begin in range(start,end,max(1,chunk)):
+            selected = perm[begin:min(end,begin+max(1,chunk))]
+            inv = ia[selected]-lo
+            v = np.asarray(vals[selected],dtype=np.float64)
+            if use_csr and full_right:
+                X = coo_matrix((v,(inv,coords[selected,b[0]])),shape=(hi-lo,U[b[0]].shape[0])).tocsr()
+                D += X @ U[b[0]]
+            elif use_csr:
+                keys, local = np.unique(ib[selected],return_inverse=True)
+                X = coo_matrix((v,(inv,local)),shape=(hi-lo,len(keys))).tocsr()
+                B = core_product_rows(U,cb[keys],b,ranks,blo,bhi,pb,matrices)
+                D += X @ np.ascontiguousarray(B)
+            elif len(b)==1:
+                core_scatter_factor(D,v,inv,U[b[0]],coords[selected,b[0]],blo)
             else:
-                D = A @ np.ascontiguousarray(Ub[active_cols, j:je])
-            for i in range(0, ra, tile_a):
-                ie = min(ra, i+tile_a)
-                B = Ua[unique_rows[begin:end], i:ie].T @ D
-                if identity:
-                    temporary[i:ie, j:je, c] += B
-                elif B.size*len(Uc[c]) >= 100000:
-                    add_core_slice(temporary, B, Uc[c], i, j)
-                else:
-                    # Only small tiles may use a broadcast temporary.
-                    temporary[i:ie, j:je, :] += B[:, :, None]*Uc[c]
-                del B
-            del D
-        del A
+                B = core_product_rows(U,coords[selected],b,ranks,blo,bhi,pb,matrices)
+                core_scatter_rows(D,v,inv,B)
+        A = core_product_rows(U,ca[lo:hi],a,ranks,alo,ahi,pa,matrices)
+        C += A.T @ D
+    return C.T if flip else C
 
 
-def sparse_core_grouped_3d(UT, data, idxs, ordering, block_size=2000000):
+def _core_sample_rows(coords, cap):
+    n=len(coords)
+    if n<=cap:
+        return coords
+    # Three contiguous pieces retain local repetition; take a bounded sample.
+    w=max(1,cap//3)
+    return np.concatenate((coords[:w],coords[(n-w)//2:(n-w)//2+w],coords[-w:]),axis=0)
+
+
+def _core_occupancy(coords, modes, dims, target):
+    if not modes:
+        return 1.
+    n=len(coords)
+    if n==0:
+        return 0.
+    if len(modes)==1:
+        keys=coords[:,modes[0]]
+        u=len(np.unique(keys)); half=len(np.unique(keys[:max(1,n//2)]))
+    else:
+        c,_=core_unique_coordinates(coords,modes,dims); u=len(c)
+        c,_=core_unique_coordinates(coords[:max(1,n//2)],modes,dims); half=len(c)
+    # Local scaling of occupancy, bounded by the actual dimensions and count.
+    if target==n:
+        return float(u)
+    exponent=min(1.,max(0.,np.log2(max(1.,u/max(1,half)))))
+    if target<n:
+        # Avoid extrapolation to a smaller sample where exact occupancy is cheap.
+        k=max(1,int(target))
+        if len(modes)==1:return float(len(np.unique(coords[:k,modes[0]])))
+        c,_=core_unique_coordinates(coords[:k],modes,dims);return float(len(c))
+    return min(float(target),float(multiply_dims([dims[j] for j in modes])),max(float(u),u*(target/n)**exponent))
+
+
+def _core_tiles(pa,pb,dense_budget,L,window):
+    units=max(1,dense_budget//8); limit=max(1,units//16)
+    if pa*pb<=limit: wa,wb=pa,pb
+    else:
+        wb=min(pb,max(1,limit//min(pa,max(1,int(limit**.5)))))
+        wa=min(pa,max(1,limit//wb))
+    e=max(1,min(window,(units//4)//(4*(wa+wb)+4*L+16)))
+    return wa,wb,e,((pa+wa-1)//wa)*((pb+wb-1)//wb)
+
+
+def _core_local_cost(n,ua,ub,wa,wb,na,nb):
+    # Mirrors the two scatter orientations available to core_contract, plus GEMM.
+    cost=n*(wa*wb+wa*max(1,na)+wb*max(1,nb))
+    if ua<=.7*n:
+        cost=min(cost,ua*wa*(wb+max(1,na))+n*wb*max(1,nb))
+    if ub<=.7*n:
+        cost=min(cost,ub*wb*(wa+max(1,nb))+n*wa*max(1,na))
+    return cost
+
+
+def _core_early_cost(n,ua,ub,wa,wb,na,nb):
+    return min(ua*wa*(wb+max(1,na))+n*wb*max(1,nb),
+               ub*wb*(wa+max(1,nb))+n*wa*max(1,na))
+
+
+def _core_prefer_early(coords,a,b,dims,wa,wb,entry_window,target=None):
+    n=len(coords) if target is None else int(target)
+    if n<=entry_window or n<32:return False
+    # Cheap upper bound on the benefit: if even removing all but one GEMM
+    # cannot pay the grouping overhead, do not compute compound occupancies.
+    chunks=(n+entry_window-1)//entry_window
+    sort_cost=_CORE_PLAN_SORT_COST*n*(1+len(dims)+np.log2(max(2,n)))
+    # Even the optimistic maximum saving in a dense contraction is bounded.
+    if n*wa*wb + chunks*wa*wb < sort_cost:return False
+    x=_core_sample_rows(coords,min(8192,entry_window))
+    if len(x)<16:return False
+    ua=_core_occupancy(x,a,dims,entry_window);ub=_core_occupancy(x,b,dims,entry_window)
+    ga=_core_occupancy(x,a,dims,n);gb=_core_occupancy(x,b,dims,n)
+    # Predict repeated dense row products, output writes and setup; grouping
+    # must pay its additional sorting/index-building cost by a clear margin.
+    before=chunks*(_core_local_cost(entry_window,ua,ub,wa,wb,len(a),len(b))+wa*wb+_CORE_PLAN_CALL_COST)
+    after=_core_early_cost(n,ga,gb,wa,wb,len(a),len(b))+wa*wb+_CORE_PLAN_CALL_COST+sort_cost
+    return min(ga,gb)<=.85*n and after*_CORE_PLAN_MARGIN < before
+
+
+def _core_choose_free_mode(idxs, order, ranks, window, sorted_free=None, dims=None, dense_budget=None,
+                     sorted_records=None, sorted_mode=None):
+    if len(ranks)<2 or len(idxs)==0:return None,False
+    n=len(idxs); L=len(ranks); width=min(n,window,16384); target=min(n,window)
+    dims=list(dims)
+    # Sample the stream that the actual contraction will consume. For retained
+    # records, reconstruct the logical coordinates exactly as the core does.
+    pieces=[]
+    with ExitStack() as stack:
+        source=crt.fiber_source(sorted_records,stack) if sorted_records is not None else crt.sparse_norm_source(idxs,stack)
+        for lo in sorted({0,(n-width)//2,n-width}):
+            if sorted_records is not None:
+                with crt.fiber_block(sorted_records,source,lo,lo+width) as rec:
+                    other=[int(sorted_free)]+[j for j in range(L) if j not in (sorted_free,sorted_mode)]
+                    x=np.empty((len(rec),L),dtype=rec.dtype['row']);x[:,sorted_mode]=rec['row'];x[:,other]=rec['key'];pieces.append(x)
+            else:
+                with crt.sparse_norm_block(idxs,source,lo,lo+width) as x:pieces.append(x[:,order].copy())
+    # Evaluate direct contraction including the reuse already exploited by v41.
+    a,b,pa,pb=core_partition(range(L),ranks);wa,wb,e,nt=_core_tiles(pa,pb,dense_budget,L,window)
+    e=min(e,target); chunks=(target+e-1)//e
+    direct=[]
+    for x in pieces:
+        ua=_core_occupancy(x,a,dims,e);ub=_core_occupancy(x,b,dims,e)
+        direct.append(nt*chunks*(_core_local_cost(e,ua,ub,wa,wb,len(a),len(b))+wa*wb+_CORE_PLAN_CALL_COST))
+    direct=float(np.mean(direct)); scores={None:direct}
+    for j,rf in enumerate(ranks):
+        if rf<=1:continue
+        a,b,pa,pb=core_partition([k for k in range(L) if k!=j],ranks)
+        wa,wb,e,nt=_core_tiles(pa,pb,dense_budget,L,window)
+        vals=[]
+        for x in pieces:
+            groups=_core_occupancy(x,[j],dims,target)
+            if groups<=0:continue
+            # Each group costs setup, plane accumulation, and weighted update.
+            # Treat within-group products conservatively as dense (no assumed reuse).
+            per=max(1.,target/groups); calls=groups*max(1.,per/e)
+            work=target*(wa*wb+wa*max(1,len(a))+wb*max(1,len(b)))
+            work+=groups*wa*wb*rf + calls*(_CORE_PLAN_CALL_COST+wa*wb)
+            work*=nt
+            if j!=sorted_free:work+=_CORE_PLAN_SORT_COST*target*(1+L+np.log2(max(2,target)))
+            vals.append(work)
+        if vals:scores[j]=float(np.mean(vals))
+    # Retain existing ordering when comparable; switching incurs another sort.
+    best=min(scores,key=scores.get)
+    if sorted_free in scores and scores[sorted_free]<=_CORE_PLAN_MARGIN*scores[best]:best=sorted_free
+    if best is not None and scores[None]<=_CORE_PLAN_MARGIN*scores[best]:best=None
+    wide=False
+    if best is None:
+        a,b,pa,pb=core_partition(range(L),ranks)
+        wa,wb,e,nt=_core_tiles(pa,pb,dense_budget,L,window)
+        wide=sum(_core_prefer_early(x,a,b,dims,wa,wb,e,target) for x in pieces) > len(pieces)//2
+    return best,wide
+
+
+def sparse_multilin_mult_out_of_core(UT, data, idxs, ordering, block_size=SPARSE_CORE_BLOCK_SIZE,
+                                    sorted_records=None, sorted_mode=None, sorted_free=None, profile=False):
     """
-    Compute the dense MLSVD core from bounded sparse slices and matrix products. Independent mappings are released after 
-    each input block. The dense core is allocated once, and dense slice products are tiled by the available RAM.
+    Compute the dense MLSVD core from sparse disk-backed arrays, for any tensor order.
+    Balance the retained ranks into two compound modes and contract bounded entry blocks by matrix multiplication.
+    Preserve all identity modes, or select a free mode using an estimated contraction cost. Group compound
+    coordinates before splitting the entries when the estimated savings justify the extra grouping. Retained
+    sorted fibers can supply the input directly from RAM or indexed compressed disk windows.
+    Large compound ranks are tiled without replicating the core.
+    The factors and the dense core remain in RAM; only auxiliary arrays are bounded by the workspace policy.
     """
-    logical_order = np.asarray(ordering, dtype=np.int64)
+
+    L = len(UT)
     dims = [u.shape[1] for u in UT]
-    free = min(range(3), key=lambda a: (dims[a], UT[a].shape[0]))
-    a, b = [j for j in range(3) if j != free]
+    ranks = [u.shape[0] for u in UT]
+    if L == 0 or block_size < 1:
+        raise ValueError('Invalid tensor order or sparse contraction block size.')
+    if len(data) == 0 or 0 in ranks:
+        return np.zeros(ranks, dtype=np.float64)
+    order = np.asarray(ordering, dtype=np.int64)
+    if sorted_records is not None:
+        if (sorted_free not in range(L) or sorted_mode not in range(L) or sorted_free == sorted_mode
+                or len(sorted_records) != len(data) or sorted_records.dtype['key'].shape != (L-1,)):
+            raise ValueError('Invalid sorted fiber records for the multilinear multiplication.')
 
-    if UT[a].shape[0] > UT[b].shape[0]:
-        a, b = b, a
-
-    out_shape = tuple(u.shape[0] for u in UT)
-    Ua, Ub, Uc = (np.asarray(UT[j].T, dtype=np.float64) for j in (a, b, free))
-
-    if 0 in out_shape:
-        return np.empty(out_shape, dtype=np.float64)
-    
-    identity = out_shape[free] == dims[free] and np.count_nonzero(Uc) == dims[free] and np.all(Uc.diagonal() == 1)
-
-    # Reserve the actual core size before deriving the temporary workspace,
-    # since np.zeros can commit physical memory lazily.
-    core_bytes = 8*multiply_dims(out_shape)
-    available = max(0, psutil.virtual_memory().available-core_bytes)
-    budget = min(2*1024**3, int(available*0.1))
-
+    # Do not copy the complete factors: MLSVD already supplies float64 matrices.
+    U = [np.asarray(u.T) for u in UT]
+    core_bytes = 8*multiply_dims(ranks)
+    budget, window, dense_budget = core_workspace(psutil.virtual_memory().available-core_bytes, data, idxs, L, block_size)
     if budget < 4096:
         raise MemoryError('Insufficient memory for the dense MLSVD core and sparse contraction workspace.')
-    
-    sparse_budget = min(512*1024**2, budget//3)
-    dense_budget = budget-sparse_budget
-    # Include input pages, stable sorting, gathers and sparse matrix construction.
-    block_size = min(block_size, max(1, sparse_budget//(192+idxs.dtype.itemsize*3+data.dtype.itemsize)))
-    temporary = np.zeros((out_shape[a], out_shape[b], out_shape[free]), dtype=np.float64)
+    if sorted_records is not None:
+        # Reserve the decoder and one frame before budgeting contraction windows.
+        workspace = crt.fiber_reader_workspace(sorted_records)
+        if workspace:
+            budget, window, dense_budget = core_workspace(psutil.virtual_memory().available-core_bytes-workspace,
+                                                          data, idxs, L, block_size)
+            if budget < 4096:
+                raise MemoryError('Insufficient memory for compressed sorted fibers and sparse contraction.')
+        window = min(window, max(1, min(512*1024**2, budget//3)//(192+3*sorted_records.dtype.itemsize+24*L)))
+    identities = [j for j in range(L) if ranks[j] == dims[j]
+                  and np.count_nonzero(U[j]) == ranks[j] and np.all(U[j].diagonal() == 1)]
+    if identities:
+        free_modes = identities
+        identity = grouped = True
+        free = identities[0]
+    else:
+        free,wide = _core_choose_free_mode(idxs, order, ranks, window, sorted_free if sorted_records is not None else None,
+                                dims, dense_budget, sorted_records, sorted_mode)
+        grouped = free is not None
+        free_modes = [free] if grouped else []
+        identity = False
+    a, b, pa, pb = core_partition([j for j in range(L) if j not in free_modes], ranks)
+    rf = multiply_dims([ranks[j] for j in free_modes])
+    # Reserve room for the contraction matrix, group accumulator and batched update.
+    # Rank tiles are chosen independently of the input size, then the entry window is bounded below.
+    units = max(1, dense_budget//8)
+    plane_limit = max(1, units//16)
+    if pa*pb <= plane_limit:
+        tile_a, tile_b = pa, pb
+    else:
+        tile_b = min(pb, max(1, plane_limit//min(pa, max(1, int(plane_limit**0.5)))))
+        tile_a = min(pa, max(1, plane_limit//tile_b))
+    tile_plane = tile_a*tile_b
+    entry_window = max(1, min(window, (units//4)//(4*(tile_a+tile_b)+4*L+16)))
+    if not grouped and not wide:
+        window=min(window,entry_window)
+    # Group the complete sparse input window before bounding dense rows.
+    # A free rank can itself be large. Avoid allocating a batch of full free-mode rows in that case.
+    # Free weights are gathered only for the current output tile.
+    batch = min(256, max(1, (units//4)//tile_plane)) if grouped and not identity else 0
+    if profile:
+        method = 'grouped matrix contraction' if grouped else 'direct matrix contraction'
+        if sorted_records is not None:
+            method += ' (retained sorted fibers)'
+        print(f'    [profile] Sparse core: {method} | {window:,} entries per input block | '
+              f'compound ranks: {pa:,} x {pb:,} | rank tiles: {tile_a:,} x {tile_b:,} | '
+              f'auxiliary memory budget: {budget/2**30:.3f} GiB', flush=True)
+    S = np.zeros((pa, pb, rf), dtype=np.float64)
+    matrices = None
+    if tile_a != pa or tile_b != pb:
+        # The compiled rank-tile gather uses shared float64 factor views. In MLSVD these are already float64.
+        # Non-float64 callers use the same bounded gathering path without copying full matrices.
+        if all(u.dtype == np.float64 and u.flags.writeable for u in U):
+            matrices = List.empty_list(types.Array(types.float64, 2, 'A'))
+            for u in U:
+                matrices.append(u)
+    ranks_array = np.asarray(ranks, dtype=np.int64)
+
+    def process(coords, vals, presorted):
+        if grouped:
+            if len(free_modes)==1:
+                keys=coords[:,free_modes[0]]
+            else:
+                keys=np.zeros(len(vals),dtype=np.int64)
+                for j in free_modes:
+                    keys *= ranks[j] if identity else dims[j]
+                    keys += coords[:,j].astype(np.int64,copy=False)
+            # Already ordered windows need no permutation, regardless of source.
+            if not (presorted and free_modes == [sorted_free]) and np.any(keys[1:] < keys[:-1]):
+                p = np.argsort(keys,kind='stable')
+                coords, vals, keys = coords[p], vals[p], keys[p]
+                del p
+            bounds = np.r_[0, np.flatnonzero(keys[1:] != keys[:-1])+1, len(keys)]
+        for alo in range(0, pa, tile_a):
+            ahi = min(pa, alo+tile_a)
+            for blo in range(0, pb, tile_b):
+                bhi = min(pb, blo+tile_b)
+                if not grouped:
+                    S[alo:ahi, blo:bhi, 0] += _core_early_contract(U, coords, vals, a, b, dims, ranks_array,
+                        alo, ahi, blo, bhi, pa, pb, matrices, dense_budget, entry_window)
+                    continue
+                plane = (ahi-alo)*(bhi-blo)
+                Bs = np.empty((min(batch, len(bounds)-1), plane)) if batch else None
+                cs = np.empty(len(Bs), dtype=np.intp) if batch else None
+                used = 0
+
+                def flush():
+                    nonlocal used
+                    if not used:
+                        return
+                    # Bound the temporary output and the gathered free-mode weights, even if rf is large.
+                    width = max(1, min(rf, (units//4)//(plane+used)))
+                    for flo in range(0, rf, width):
+                        fhi = min(rf, flo+width)
+                        W = np.asarray(U[free][cs[:used], flo:fhi], dtype=np.float64)
+                        update = Bs[:used].T @ W
+                        S[alo:ahi, blo:bhi, flo:fhi] += update.reshape(ahi-alo, bhi-blo, fhi-flo)
+                        del W, update
+                    used = 0
+
+                for lo, hi in zip(bounds[:-1], bounds[1:]):
+                    c = int(keys[lo])
+                    C = _core_early_contract(U, coords[lo:hi], vals[lo:hi], a, b, dims, ranks_array,
+                        alo, ahi, blo, bhi, pa, pb, matrices, dense_budget, entry_window)
+                    if identity:
+                        S[alo:ahi, blo:bhi, c] += C
+                    else:
+                        Bs[used] = C.ravel()
+                        cs[used] = c
+                        used += 1
+                        if used == len(Bs):
+                            flush()
+                    del C
+                flush()
 
     with ExitStack() as stack:
-        data_source = crt.sparse_norm_source(data, stack)
-        idxs_source = crt.sparse_norm_source(idxs, stack)
+        if sorted_records is not None:
+            other = [int(sorted_free)] + [j for j in range(L) if j not in (sorted_free, sorted_mode)]
+            source = crt.fiber_source(sorted_records, stack)
+            for lo in range(0, len(data), window):
+                with crt.fiber_block(sorted_records, source, lo, min(lo+window, len(data))) as rec:
+                    coords = np.empty((len(rec), L), dtype=rec.dtype['row'])
+                    coords[:, sorted_mode] = rec['row']
+                    coords[:, other] = rec['key']
+                    process(coords, rec['value'], True)
+                    del rec, coords
+        else:
+            ds = crt.sparse_norm_source(data, stack)
+            cs = crt.sparse_norm_source(idxs, stack)
+            for lo in range(0, len(data), window):
+                hi = min(lo+window, len(data))
+                with crt.sparse_norm_block(data, ds, lo, hi) as vals, crt.sparse_norm_block(idxs, cs, lo, hi) as coords:
+                    process(coords[:, order], vals, False)
+                    del vals, coords
+    axes = a+b+free_modes
+    S = S.reshape([ranks[j] for j in axes]).transpose(np.argsort(axes))
 
-        for start in range(0, len(data), block_size):
-            stop = min(start+block_size, len(data))
-            with crt.sparse_norm_block(idxs, idxs_source, start, stop) as coords, \
-                 crt.sparse_norm_block(data, data_source, start, stop) as raw_values:
-                values = np.asarray(raw_values, dtype=np.float64)
-                slices = coords[:, logical_order[free]]
-                sort_idx = np.argsort(slices, kind='stable')
-                ordered_slices = slices[sort_idx]
-                cut = np.flatnonzero(np.diff(ordered_slices))+1
-                bounds = np.r_[0, cut, len(sort_idx)]
+    if not (S.flags.c_contiguous or S.flags.f_contiguous):
+        S = np.ascontiguousarray(S)
 
-                for i in range(len(bounds)-1):
-                    selected = sort_idx[bounds[i]:bounds[i+1]]
-                    c = int(ordered_slices[bounds[i]])
-                    sparse_core_slice(temporary, Ua, Ub, Uc, identity, coords, values, selected, c,
-                                      logical_order[a], logical_order[b], dense_budget)
-                del values, raw_values, coords, slices, sort_idx, ordered_slices, cut, bounds, selected
-
-    return np.transpose(temporary, axes=np.argsort([a, b, free]))
-
-
-def sparse_multilin_mult_out_of_core(UT, data, idxs, ordering, block_size=1000000):
-    """
-    Compute the dense MLSVD core from disk-backed sparse COO arrays. Third-order tensors use grouped sparse slices and 
-    bounded matrix products. Higher-order tensors use entry-wise accumulation with independent mappings. The input 
-    compression factors are shared, including noncontiguous views.
-    """
-
-    if len(UT) == 3:
-        return sparse_core_grouped_3d(UT, data, idxs, ordering)
-
-    out_shape = tuple(u.shape[0] for u in UT)
-    available = max(0, psutil.virtual_memory().available - 8*multiply_dims(out_shape))
-    input_budget = min(64*1024**2, int(available*0.05))
-    block_size = min(block_size, max(1, input_budget//(data.dtype.itemsize+idxs.dtype.itemsize*len(UT))))
-    S = np.zeros(out_shape, dtype=np.float64)
-
-    if S.size == 0:
-        return S
-    
-    matrices = List.empty_list(types.Array(types.float64, 2, 'A'))
-    for u in UT:
-        matrices.append(np.asarray(u, dtype=np.float64))
-
-    order = np.asarray(ordering, dtype=np.int64)
-    workers = min(get_num_threads(), S.shape[0])
-
-    # Threads share the input window and write separate slabs. Their only
-    # replicated workspace contains the selected compression coefficients.
-    if workers*8*sum(out_shape) > max(1024**2, input_budget//4):
-        workers = 1
-
-    with ExitStack() as stack:
-        data_source = crt.sparse_norm_source(data, stack)
-        idxs_source = crt.sparse_norm_source(idxs, stack)
-        
-        for start in range(0, len(data), block_size):
-            stop = min(len(data), start+block_size)
-            with crt.sparse_norm_block(data, data_source, start, stop) as values, \
-                 crt.sparse_norm_block(idxs, idxs_source, start, stop) as coords:
-                if workers > 1 and S.size*len(values) >= 10000000:
-                    accumulate_sparse_core_parallel(S, values, coords, matrices, order, workers)
-                else:
-                    accumulate_sparse_core(S, values, coords, matrices, order)
-                del values, coords
     return S

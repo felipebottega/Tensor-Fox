@@ -15,24 +15,27 @@ def normalization(X, method='mean_normalization'):
     program returns the normalized data X = (X - mu)/sigma. In the case the user want to return to the original format,
     set X = sigma*X + mu.
 
-    Inputs
-    ------
-    X: 2D array
+    Parameters
+    ----------
+    X : 2D array
         Train data in 2D array format. Each row correspond to a single sample of the data.
-    method: string
+
+    method : string
         There are 4 available methods of feature scaling.
         min_max_normalization: X = (X - min(X)) / (max(X) - min(X))
         mean_normalization: X = (X - mean(X)) / (max(X) - min(X))
         standardization: X = (X - mean(X)) / sqrt(var(X))
         unit_length: X = X / norm(X), where norm() is the Frobenius norm
 
-    Outputs
+    Returns
     -------
-    X_new: 2D array
+    X_new : 2D array
         Transformed data after normalization, that is, X_new = (X - mu)/sigma.
-    mu: 2D array
+
+    mu : 2D array
         The value which X is subtracted.
-    sigma: float
+
+    sigma : float
         The value which X will be divided. In the case max_unit and var_unit are False, then sigma = 1.
     """
 
@@ -59,19 +62,21 @@ def pca(X, p):
     Make principal component analysis of the data. In the case the user want to return to the original format, set
     X = dot(X, U.T) .
 
-    Inputs
-    ------
-    X: 2D array
+    Parameters
+    ----------
+    X : 2D array
         Train data in 2D array format. Each row correspond to a single sample of the data.
-    p: Float
+
+    p : Float
         Float between 0 and 1. The program compress the data so that 100*p % is retained. For example, if p = 0.90, then
         90 % of the data is retained after compression.
-        
-    Outputs
+
+    Returns
     -------
-    X_new: 2D array
+    X_new : 2D array
         Transformed data after PCA.
-    U: 2D array
+
+    U : 2D array
         Left singular vectors of the SVD of the covariance matrix of X.
     """
 
@@ -103,19 +108,21 @@ def prepare_data(X, p):
     hot encoded classes, adding bias, and so on. This function and the function normalize_data are close since both
     prepare the data for training.
 
-    Inputs
-    ------
-    X: 2D array
+    Parameters
+    ----------
+    X : 2D array
         Train data in 2D array format. Each row correspond to a single sample of the data.
-    p: Float
+
+    p : Float
         Float between 0 and 1. The program compress the data so that 100*p % is retained. For example, if p = 0.90, then
         90 % of the data is retained after compression.
-        
-    Outputs
+
+    Returns
     -------
-    X_bias: 2D array
+    X_bias : 2D array
         Train data prepared to be used for training.
-    U: 2D array
+
+    U : 2D array
         Left singular vectors of the SVD of the covariance matrix of X.
     """
 
@@ -138,14 +145,14 @@ def hot_encoded_target(Y):
     encoded outputs of the form [1,0,0,...,0], [0,1,0,...,0], ..., [0,0,...,0,1]. To make the conversion the program
     assumes the classes (the entries of Y) are numbers, from 0 to m-1 (so we have m classes).
 
-    Inputs
-    ------
-    Y: 1D array
+    Parameters
+    ----------
+    Y : 1D array
         Each entry i of Y correspond to the class of the ith input (ith row of X).
 
-    Outputs
+    Returns
     -------
-    Y_hot_encoded: 2D array
+    Y_hot_encoded : 2D array
         Train data classes with hot encoding.
     """
 
@@ -168,20 +175,23 @@ def norm_pca(X_new, U, mu, sigma):
     new inputs. In any case, normalizing and compressing in the same way it is necessary in order to get meaningful
     results.
 
-    Inputs
-    ------
-    X_new: 2D array
+    Parameters
+    ----------
+    X_new : 2D array
         Input data in 2D array format. Each row correspond to a single sample of the data.
-    U: 2D array
+
+    U : 2D array
          Left singular vectors of the SVD of the covariance matrix of the train dataset.
-    mu: 2D array
+
+    mu : 2D array
         Mean of the train dataset.
-    sigma: float
+
+    sigma : float
         The value in which the dataset was divided.
 
-    Outputs
+    Returns
     -------
-    X_new: 2D array
+    X_new : 2D array
         Input data after transformations.
     """
 
@@ -204,20 +214,23 @@ def init_W(m, L, n, R):
     Note that each W[k, l, :, :] is a n x R factor matrix of the CPD of Tk, in other words, W[k] is the set of the
     factor matrices of Tk. Each tensor Tk has shape n x n x ... x n (L times) and has rank <= R.
 
-    Inputs
-    ------
-    m: int
+    Parameters
+    ----------
+    m : int
         Number of tensors of the model, which must coincide with the dimension of the output space.
-    L: int
+
+    L : int
         Order of the tensors.
-    n: int
+
+    n : int
         Dimension of the input space.
-    R: int
+
+    R : int
         Rank of the tensors.
 
-    Outputs
+    Returns
     -------
-    W: 4D array
+    W : 4D array
     """
 
     W = np.zeros((m, L, n, R))
@@ -233,18 +246,20 @@ def dot_products(x, W, dropout):
     """
     Function to compute all the dot products between an input x and the weights.
 
-    Inputs
-    ------
-    x: 1D array
+    Parameters
+    ----------
+    x : 1D array
         A single input sample.
-    W: L-D array
+
+    W : L-D array
         Coordinates of all tensors Tk of the model (see function init_W for more details).
-    dropout:
+
+    dropout
         Probability to use or not dropout (see function cpd_train for more details).
 
-    Outputs
+    Returns
     -------
-    dot_prods: 3D array
+    dot_prods : 3D array
         Each value dot_prods[k, l, r] is the dot product between x and the weight vector corresponding to the r-th
         column of the l-th factor matrix of the k-th tensor.
     """
@@ -287,18 +302,20 @@ def h(W, dot_prods):
     where f is the activation function (in this case we are using the sigmoid function). Note that h(x) is a
     m-dimensional vector.
 
-    Inputs
-    ------
-    W: 4D array
+    Parameters
+    ----------
+    W : 4D array
         Coordinates of all tensors Tk of the model (see function init_W for more details).
-    dot_prods: 3D array.
+
+    dot_prods : 3D array.
         Dot products between the weights and x (see function dot_products for more details).
 
-    Outputs
+    Returns
     -------
-    hx: 1D array
+    hx : 1D array
         Evaluation of h(x).
-    dhx: 1D array
+
+    dhx : 1D array
         Evaluation of the derivative of h at x, that is, h'(x).
     """
 
@@ -327,13 +344,13 @@ def f(z):
     """
     Non-linear (activation) function f at a point z(we are using the sigmoid function here).
 
-    Inputs
-    ------
-    z: 1D array
+    Parameters
+    ----------
+    z : 1D array
 
-    Outputs
+    Returns
     -------
-    fz: 1D array
+    fz : 1D array
     """
 
     fz = 1/(1 + np.exp(-z))
@@ -345,13 +362,13 @@ def df(z):
     """
     Derivative of the non-linear (activation) function f at a point z.
 
-    Inputs
-    ------
-    z: 1D array
+    Parameters
+    ----------
+    z : 1D array
 
-    Outputs
+    Returns
     -------
-    dfz: 1D array
+    dfz : 1D array
     """
 
     dfz = f(z)*(1 - f(z))
@@ -365,18 +382,22 @@ def grad(x, y, W, dot_prods, Lambda):
     grad(J)_{k, l, i, r} with respect to a pair input-output (x, y). In the end, the partial derivative of J with
     respect to W[k, l, i, r] is the sum of grad(J)_{k, l, i, r}(x, y) for all pairs (x, y).
 
-    Inputs
-    ------
-    x: 1D array
-    y: 1D array
-    W: 4D array
-    dot_prods: 3D array
-    Lambda: float
+    Parameters
+    ----------
+    x : 1D array
+
+    y : 1D array
+
+    W : 4D array
+
+    dot_prods : 3D array
+
+    Lambda : float
         Regularization parameter for the cost function. We must have Lambda >= 0.
 
-    Outputs
+    Returns
     -------
-    grad_J: 4D array
+    grad_J : 4D array
     """
 
     m, L, n, R = W.shape
@@ -417,20 +438,23 @@ def update(alpha, W, grad_J, constraint):
     """
     Compute the update stage W = W - alpha*grad_J for the weights in the gradient descent algorithm.
 
-    Inputs
-    ------
-    alpha: float
+    Parameters
+    ----------
+    alpha : float
         Step parameter of the gradient descent algorithm. We must have alpha > 0.
-    W: 4D array
-    grad_J: 4D array
+
+    W : 4D array
+
+    grad_J : 4D array
         See the description of grad_J in the function grad.
-    constraint: float
+
+    constraint : float
         This paramater limits the size of the weights with the update formula W = constraint * W/max(abs(W)). This way
         the largest magnitude of W is always equal to this parameter.
 
-    Outputs
+    Returns
     -------
-    W: 4D array
+    W : 4D array
         Update of W.
     """
 
@@ -446,16 +470,17 @@ def find_class(x, W):
     """
     Given a set of weights W and a new input x, this function computes the predicted class of x.
 
-    Inputs
-    ------
-    x: 1D array
+    Parameters
+    ----------
+    x : 1D array
         New input for which the program will try to predict its class.
-    W:
+
+    W
         Set of weights after the learning stage.
 
-    Outputs
+    Returns
     -------
-    x_class: int
+    x_class : int
         At the moment the program is limited to classification problems. So each prediction is a number (of a class).
     """
 
@@ -470,51 +495,66 @@ def cpd_train(X, Y, X_val, Y_val, W, alpha=0.01, alpha_decay=0.5, Lambda=0.1, ep
     """
     Function to start the training stage.
 
-    Inputs
-    ------
-    X: 2D array
+    Parameters
+    ----------
+    X : 2D array
         Train data in 2D array format. Each row correspond to a single sample of the data.
-    Y: 1D array
+
+    Y : 1D array
         Each entry i of Y correspond to the original class of the ith input (ith row of X).
-    X_val: 2D array
+
+    X_val : 2D array
         Piece of train dataset used as validation input set. If no validation is intended, set X_val to nan.
-    Y_val: 1D array
+
+    Y_val : 1D array
         Piece of train dataset used as validation target set.
-    W: 4D array
+
+    W : 4D array
         Initial set of weights (see function init_W for more details).
-    alpha: float
+
+    alpha : float
         Step parameter of the gradient descent algorithm. We must have alpha > 0.
-    alpha_decay: float
+
+    alpha_decay : float
         The more the program is closer to the optimum, the more it is necessary to take smaller steps. In this case it
         is interesting to decrease alpha gradually. At each epoch we update alpha with alpha = alpha_decay * alpha.
         Default is alpha_decay = 0.5.
-    Lambda: float
+
+    Lambda : float
         Regularization parameter for the cost function. We must have Lambda >= 0. Default is Lambda = 0.1.
-    epochs: int
+
+    epochs : int
         Desired number of epochs to use in the training stage. Default is 10 epochs.
-    batch: int
+
+    batch : int
         Size of the batch in the learning algorithm. After passing through batch inputs and accumulating their costs,
         the corresponding gradient is used to make the next step. Default is 1 batch.
-    constraint: float
+
+    constraint : float
         Large weights size can be a sign of an unstable network. Ona may force the magnitude of all weights to be below
         a specified value, given by this parameter. At each iteration the program applies the update formula
         W = constraint * W/max(abs(W)). This way the largest magnitude of W is always equal to this parameter. Default
         is constraint = np.inf, which means to not use constraints.
-    dropout: float
+
+    dropout : float
         This value should be between 1 (no dropout is used) and 0 (drop is used for all nodes). At each iteration the
         program decides, for each node, if it will be used or not, based on this probability. Default is dropout = 1.
-    display: bool
+
+    display : bool
         If set to True (default), the program displays some relevant results and plots about the training stage.
 
-    Outputs
+    Returns
     -------
-    W: 4D array
+    W : 4D array
         Optimized set of weights.
-    accuracy: list
+
+    accuracy : list
         Evolution of the accuracy (0 % to 100 %) at each iteration.
-    cost_function: list
+
+    cost_function : list
         Evolution of the cost function at each iteration.
-    success: int
+
+    success : int
         Total number of successes after the training.
     """
 
@@ -602,17 +642,21 @@ def disp_results(accuracy, accuracy_val, cost_function, W, epochs):
     """
     Display results of the training stage.
 
-    Inputs
-    ------
-    accuracy: list
+    Parameters
+    ----------
+    accuracy : list
         Evolution of the accuracy (0 % to 100 %) at each iteration.
-    accuracy_val list
+
+    accuracy_val : list
         Evolution of the validation accuracy (0 % to 100 %) at each iteration.
-    cost_function: list
+
+    cost_function : list
         Evolution of the cost function at each iteration.
-    W: 4D array
+
+    W : 4D array
         Initial set of weights (see function init_W for more details).
-    epochs: int
+
+    epochs : int
         Number desired of epochs to use in the training stage.
     """
 
@@ -655,23 +699,27 @@ def cpd_test(X_test, Y_test, W, U, mu=0, sigma=1):
     that part. The default values for mu and sigma assume that no normalization was performed. Additionally, if no PCA
     was also performed, pass the matrix U as np.identity(X.shape[1]).
 
-    Inputs
-    ------
-    X_test: 2D array
+    Parameters
+    ----------
+    X_test : 2D array
         Test data in 2D array format. Each row correspond to a single sample of the test data.
-    Y_test:
+
+    Y_test
         Each entry i of Y_test correspond to the class of the ith input of the test dataset (ith row of X_test).
-    W: 4D array
+
+    W : 4D array
         Weights obtained after the training stage.
-    U: 2D array
+
+    U : 2D array
         Left singular vectors of the SVD of the covariance matrix of the normalized X_test. The compressed data is given
         by dot(X_test_new, U), where X_test_new is the normalized version of X_test.
-    mu, sigma: float
+
+    mu, sigma : float
         mu and sigma are such the normalized data is given by (X_test - mu)/sigma.
-        
-    Outputs
+
+    Returns
     -------
-    accuracy: float
+    accuracy : float
         Accuracy of the model over the test dataset.
     """
     
@@ -696,21 +744,24 @@ def cpd_predictions(X_test, W, U, mu=0, sigma=1):
     sigma assume that no normalization was performed. Additionally, if no PCA was also performed, pass the matrix U as
     np.identity(X.shape[1]).
 
-    Inputs
-    ------
-    X_test: 2D array
+    Parameters
+    ----------
+    X_test : 2D array
         Test data in 2D array format. Each row correspond to a single sample of the test data.
-    W: 4D array
+
+    W : 4D array
         Weights obtained after the training stage.
-    U: 2D array
+
+    U : 2D array
         Left singular vectors of the SVD of the covariance matrix of the normalized X_test. The compressed data is given
         by dot(X_test_new, U), where X_test_new is the normalized version of X_test.
-    mu, sigma: float
+
+    mu, sigma : float
         mu and sigma are such the normalized data is given by (X_test - mu)/sigma.
-        
-    Outputs
+
+    Returns
     -------
-    predictions: 1D array
+    predictions : 1D array
         Predictions of the classes of each sample in X_test.
     """
 
@@ -739,20 +790,23 @@ def simplify_model(W, r, options=None):
     With the set of weights W, obtained after training and testing, we can construct the corresponding coordinate
     tensors and compute a rank-r CPD for them. The idea is to simplify the model, using less rank-1 terms.
 
-    Inputs
-    ------
-    W: 4D array
+    Parameters
+    ----------
+    W : 4D array
         Weights obtained after the training stage.
-    r: int
+
+    r : int
         Desired rank.
-    options: class
+
+    options : class
         Set of options to be used in the CPD computation (see the Tensor Fox documentation for more details).
-        
-    Outputs
+
+    Returns
     -------
-    new_W: float 4D-ndarray
+    new_W : float 4D-ndarray
         New model based in rank-r approximations. An array with the same shape as W, except for the last dimension.
-    errors: list
+
+    errors : list
         Each errors[k] is the relative error between the rank-r approximation and Tk.
     """
 
@@ -782,36 +836,42 @@ def simplify_model(W, r, options=None):
 
 def create_sets(X, Y, num_samples, p, var_type, display):
     """
-    This function separates the inputs by class in a list called samples_per_class. If the number of inputs per 
-    class is no equal, the program randomly select some inputs to be repeated in a certain class. This is done 
-    so that all classes have the same number of elements. 
+    This function separates the inputs by class in a list called samples_per_class. If the number of inputs per
+    class is no equal, the program randomly select some inputs to be repeated in a certain class. This is done
+    so that all classes have the same number of elements.
     There is the option to add noise to these repeated inputs, so we can have a simple method of data augmentation
     to apply.
 
-    Inputs
-    ------
-    X: 2D array
+    Parameters
+    ----------
+    X : 2D array
         Train data in 2D array format. Each row correspond to a single sample of the data.
-    Y: 1D array
+
+    Y : 1D array
         Each entry i of Y correspond to the class of the ith input (ith row of X).
-    num_samples: int
+
+    num_samples : int
         The desired number of samples per class. This number should be equal or greater than the current maximum number
-    of samples in a class.
-    p: float
+        of samples in a class.
+
+    p : float
         Proportion of the noise with respect to the original data. For example, if p=0.1, then the noise added has
-        size less or equal than 10% of the size of the original data.  
-    var_type: str
+        size less or equal than 10% of the size of the original data.
+
+    var_type : str
         This variable indicates the type or perturbation. In both cases we use uniform distribution to pick the
-        perturbations. The only possibilities considered are 'int' and 'float'. We remark that you should use float 
+        perturbations. The only possibilities considered are 'int' and 'float'. We remark that you should use float
         whenever the data is normalized.
-    display: bool
+
+    display : bool
         If True (default), the function shows the number of inputs for each class.
-        
-    Outputs
+
+    Returns
     -------
-    X_new, Y_new: arrays
+    X_new, Y_new : arrays
         New versions of X and Y, maybe with more data.
-    inputs: list
+
+    inputs : list
         Each element of this list is a list with all inputs with same class.
     """
 
@@ -881,30 +941,36 @@ def data2tens(X, Y, num_samples=None, p=0, var_type='float', display=True):
     class has the same number of inputs m. If n is the dimension of the inputs and each class has p inputs, the
     tensor created has shape m x n x p. Each frontal slice contains all inputs corresponding to a certain class.
 
-    Inputs
-    ------
-    X: 2D array
+    Parameters
+    ----------
+    X : 2D array
         Train data in 2D array format. Each row correspond to a single sample of the data.
-    Y: 1D array
+
+    Y : 1D array
         Each entry i of Y correspond to the class of the ith input (ith row of X).
-    num_samples: int
+
+    num_samples : int
         The desired number of samples per class. This number should be equal or greater than the current maximum number
-    of samples in a class.
-    p: float
+        of samples in a class.
+
+    p : float
         Proportion of the noise with respect to the original data. For example, if p=0.1, then the noise added has
-        size less or equal than 10% of the size of the original data. Default is p=0, which means to not perturb. 
-    var_type: str
+        size less or equal than 10% of the size of the original data. Default is p=0, which means to not perturb.
+
+    var_type : str
         This variable indicates the type or perturbation. In both cases we use uniform distribution to pick the
-        perturbations. The only possibilities considered are 'int' and 'float'. Default is 'float'. We remark that you 
+        perturbations. The only possibilities considered are 'int' and 'float'. Default is 'float'. We remark that you
         should use float whenever the data is normalized.
-    display: bool
+
+    display : bool
         If True (default), the function shows the number of inputs for each class.
-        
-    Outputs
+
+    Returns
     -------
-    T: 3D array
+    T : 3D array
         Each vector T[i, :, k] is the ith input of the kth class.
-    X_new, Y_new: arrays
+
+    X_new, Y_new : arrays
         New versions of X and Y, maybe with more data.
     """
 
@@ -930,28 +996,32 @@ def mlsvd_train(T, r, options=None):
     have that R3 = p, that is, the number of classes can't change), S_energy is the total energy retained after
     truncating the original MLSVD, U1 is a m x R1 matrix, U2 is a n x R2 matrix, U3 is a p x R3 matrix, sigma1 is a
     vector with the first R1 singular values of T1 (first unfolding), sigma2 is a vector with the first R2 singular
-    values of T2, sigma3 is a vector with the first R3 singular values of T3, rel_error = | T - (U1, U2, U3)*S | / |T|
+    values of T2, sigma3 is a vector with the first R3 singular values of T3, rel_error = :math:`\\frac{\\|T-(U_1,U_2,U_3)\\cdot S\\|_F}{\\|T\\|_F}`
     is the relative error of the truncated MLSVD.
 
-    Inputs
-    ------
-    T: 3D array
+    Parameters
+    ----------
+    T : 3D array
         Each vector T[i, :, k] is the ith input of the kth class.
-    r: int
+
+    r : int
         Rank used to compute the MLSVD. See the function mlsvd in Tensor Fox for more details about this parameter. If a
         specific truncation trunc_dims is passed, the parameter r is irrelevant.
-    options: class
-        Options to the computation of the MLSVD. See more in the Tensor Fox documentation. If set to False, the default 
+
+    options : class
+        Options to the computation of the MLSVD. See more in the Tensor Fox documentation. If set to False, the default
         options are used.
-        
-    Outputs
+
+    Returns
     -------
-    F: 3D array
+    F : 3D array
         Each vector F[i, :, k] is the compressed ith input of the kth class. We have F = (I, I, U3)*S =
         = (U1.T, U2.T, I)*T, where is the identity matrix.
-    U2: 2D array
+
+    U2 : 2D array
         Second orthogonal matrix of the MLSVD of T.
-    success: bool
+
+    success : bool
         success is False only if the last dimension of T was trancated. In this case the proccess must be repeated.
     """
 
@@ -995,26 +1065,31 @@ def mlsvd_test(X_test, Y_test, F, U2, p, mu=0, sigma=1):
     After the training stage it is time to validate the model with the test dataset. This function is responsible for
     that part.
 
-    Inputs
-    ------
-    X_test: 2D array
+    Parameters
+    ----------
+    X_test : 2D array
         Test data in 2D array format. Each row correspond to a single sample of the test data.
-    Y_test:
+
+    Y_test
         Each entry i of Y_test correspond to the class of the ith input of the test dataset (ith row of X_test).
-    F: 3D array
+
+    F : 3D array
         Same tensor of mlsvd_train function.
-    U2: 2D array
+
+    U2 : 2D array
         Same matrix of mlsvd_train function.
-    p: Float
+
+    p : Float
         Float between 0 and 1. The program compress the data so that 100*p % is retained. For example, if
-        p = 0.90, then 90 % of the data is retained after compression. This compression is used in each slice 
+        p = 0.90, then 90 % of the data is retained after compression. This compression is used in each slice
         of F to make the predictions.
-    mu, sigma: float
+
+    mu, sigma : float
         mu and sigma are such the normalized data is given by (X_test - mu)/sigma.
-        
-    Outputs
+
+    Returns
     -------
-    accuracy: float
+    accuracy : float
         Accuracy of the model over the test dataset.
     """
     
@@ -1040,24 +1115,28 @@ def mlsvd_predictions(X_test, F, U2, p, mu=0, sigma=1):
     the least squares problem. After choosing d, this choice means z_new is more close to the space associated to the
     digit d.
 
-    Inputs
-    ------
-    X_test: 2D array
+    Parameters
+    ----------
+    X_test : 2D array
         Test data in 2D array format. Each row correspond to a single sample of the test data.
-    F: 3D array
+
+    F : 3D array
         Same tensor of mlsvd_train function.
-    U2: 2D array
+
+    U2 : 2D array
         Same matrix of mlsvd_train function.
-    p: Float
+
+    p : Float
         Float between 0 and 1. The program compress the data so that 100*p % is retained. For example, if
-        p = 0.90, then 90 % of the data is retained after compression. This compression is used in each slice 
+        p = 0.90, then 90 % of the data is retained after compression. This compression is used in each slice
         of F to make the predictions.
-    mu, sigma: float
+
+    mu, sigma : float
         mu and sigma are such the normalized data is given by (X_test - mu)/sigma.
-        
-    Outputs
+
+    Returns
     -------
-    predictions: 1D array
+    predictions : 1D array
         Predictions of the classes of each sample in X_test.
     """
 

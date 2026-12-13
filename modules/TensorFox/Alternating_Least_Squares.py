@@ -1,7 +1,7 @@
 """
- Alternating Least Squares Module
- ===============================
- This module implement the Alternating Least Squares algorithm.
+Alternating Least Squares Module
+================================
+This module implement the Alternating Least Squares algorithm.
 """
 
 # Python modules
@@ -18,34 +18,43 @@ import TensorFox.MultilinearAlgebra as mlinalg
 
 def als(T, factors, R, options, is_bicpd=False):
     """
-    This function uses the ALS method to compute an approximation of T with rank R. 
+    This function uses the ALS method to compute an approximation of T with rank R.
 
-    Inputs
-    ------
-    T: float array
-    factors: list of float 2-D array
+    Parameters
+    ----------
+    T : float array
+
+    factors : list of float 2-D array
         The factor matrices to be used as starting point.
-    R: int. 
+
+    R : int.
         The desired rank. Not used, but kept for reference. The rank can be inferred from the factors.
-    options: class
+
+    options : class
         See the function cpd for more information about the options available.
-    
-    Outputs
+
+    Returns
     -------
-    factors: list of float 2-D array
+    factors : list of float 2-D array
         The factor matrices of the CPD of T.
-    step_sizes: float 1-D array
+
+    step_sizes : float 1-D array
         Distance between the computed points at each iteration.
-    errors: float 1-D array
-        Error of the computed approximating tensor at each iteration. 
-    improv: float 1-D array
+
+    errors : float 1-D array
+        Error of the computed approximating tensor at each iteration.
+
+    improv : float 1-D array
         Improvement of the error at each iteration. More precisely, the difference between the relative error of the
         current iteration and the previous one.
-    gradients: float 1-D array
+
+    gradients : float 1-D array
         Gradient of the error function at each iteration.
-    stop: 0, 1, 2, 3, 4, 5, 6 or 7
+
+    stop : 0, 1, 2, 3, 4, 5, 6 or 7
         This value indicates why the function stopped. See the function dGN for more details.
-    is_bicpd: bool
+
+    is_bicpd : bool
         It is True when this function was called from the Tensor Train computation.
     """  
 
@@ -98,7 +107,7 @@ def als(T, factors, R, options, is_bicpd=False):
 
     if profile:
         end = time.time()
-        print(f"ALS preparation: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+        print(f"    [profile] ALS preparation: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
     if display > 1:
         if display == 4:
@@ -138,7 +147,7 @@ def als(T, factors, R, options, is_bicpd=False):
                     factors[l] = copy(orig_factors[l])
         if profile:
             end = time.time()
-            print(f"ALS factor update iteration {it+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+            print(f"    [profile] ALS factor update iteration {it+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
                                           
         # Compute error.
         if profile:
@@ -146,7 +155,7 @@ def als(T, factors, R, options, is_bicpd=False):
         error = cnv.dense_cpd_error(T, factors) / Tsize
         if profile:
             end = time.time()
-            print(f"ALS error iteration {it+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+            print(f"    [profile] ALS error iteration {it+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
         # Update best solution.
         if error < best_error:
@@ -224,22 +233,24 @@ def als(T, factors, R, options, is_bicpd=False):
 
 def als_iteration(T, factors, fix_mode):
     """
-    Computes one ALS iteration by contracting two groups of modes of T. The factors are updated sequentially, and the 
-    contraction associated with each group is reused throughout its updates. The Gram matrix of a Khatri-Rao product is 
+    Computes one ALS iteration by contracting two groups of modes of T. The factors are updated sequentially, and the
+    contraction associated with each group is reused throughout its updates. The Gram matrix of a Khatri-Rao product is
     computed as the Hadamard product of the individual Gram matrices.
 
-    Inputs
-    ------
-    T: float array
+    Parameters
+    ----------
+    T : float array
         The tensor to be approximated.
-    factors: list of float 2-D arrays
+
+    factors : list of float 2-D arrays
         The current factor matrices.
-    fix_mode: int
+
+    fix_mode : int
         Index of the fixed factor, or -1 if all factors are updated.
 
-    Outputs
+    Returns
     -------
-    factors: list of float 2-D arrays
+    factors : list of float 2-D arrays
         The updated factor matrices.
     """
 

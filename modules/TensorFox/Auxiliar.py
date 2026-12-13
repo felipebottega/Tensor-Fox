@@ -1,14 +1,14 @@
 """
- Auxiliar Module
- ===============
- This module is composed by minor functions, designed to work on very specific tasks. Some of them may be useful for the 
- user to use directly, but most of them are  just some piece of another (and more important) function. 
+Auxiliar Module
+===============
+This module is composed by minor functions, designed to work on very specific tasks. Some of them may be useful for the
+user to use directly, but most of them are  just some piece of another (and more important) function.
 """ 
 
 # Python modules
+import os
 import sys
 import time
-import os
 import psutil
 from copy import deepcopy
 import numpy as np
@@ -44,14 +44,15 @@ def check_memory(required_bytes, operation):
     """
     Check whether the requested allocation exceeds the available physical memory.
 
-    Inputs
-    ------
-    required_bytes: int
+    Parameters
+    ----------
+    required_bytes : int
         Required memory in bytes.
-    operation: str
+
+    operation : str
         Description of the operation requiring memory.
 
-    Outputs
+    Returns
     -------
     None
         Raises MemoryError if the available physical memory is insufficient.
@@ -68,8 +69,8 @@ def check_memory(required_bytes, operation):
 
 
 def consistency(R, dims, options):
-    """ 
-    This function checks the validity of rank and dimensions before anything is done in the program. 
+    """
+    This function checks the validity of rank and dimensions before anything is done in the program.
     """
 
     L = len(dims)
@@ -128,8 +129,8 @@ def consistency(R, dims, options):
 
 
 def tens2matlab(T, filename):
-    """ 
-    This function creates a matlab file containing the tensor T. The parameter filename should be a string. 
+    """
+    This function creates a matlab file containing the tensor T. The parameter filename should be a string.
     Note that it is not necessary to include the extension of the file.
     """
     
@@ -141,9 +142,9 @@ def tens2matlab(T, filename):
 
 def sort_dims(T):
     """
-    Change the axis of T in decreasing order. This can speed up the mlsvd function.
-    For memory-mapped sparse arrays, only the dimensions are reordered, the MLSVD uses
-    the returned ordering to read the coordinate columns in blocks without copying idxs.
+    Change the axis of T in decreasing order. This can speed up the mlsvd function. For memory-mapped sparse arrays,
+    only the dimensions are reordered, the MLSVD uses the returned ordering to read the coordinate columns in blocks
+    without copying idxs.
     """
     
     # Sparse tensor.
@@ -177,9 +178,9 @@ def sparse_tensor_info(T):
     """
     Display basic information about a sparse tensor and whether its storage is memory mapped.
 
-    Inputs
-    ------
-    T: list
+    Parameters
+    ----------
+    T : list
         Sparse tensor in the form [data, idxs, dims].
     """
 
@@ -206,18 +207,20 @@ def sparse_norm_out_of_core(data, idxs, dims):
     loading the entire tensor into RAM. Shared file mappings are opened and released independently for each block,
     so the original mapping does not accumulate resident pages during the scan.
 
-    Inputs
-    ------
-    data: 1-D float memmap
+    Parameters
+    ----------
+    data : 1-D float memmap
         Nonzero tensor values, with unique coordinates in idxs.
-    idxs: 2-D integer memmap
+
+    idxs : 2-D integer memmap
         Nonzero coordinates, of shape (nnz, L); zero-based and with no duplicate rows.
-    dims: list, tuple or array
+
+    dims : list, tuple or array
         Tensor dimensions, with L entries.
 
-    Outputs
+    Returns
     -------
-    Tsize: float
+    Tsize : float
         Frobenius norm of the tensor, including its implicit zeros.
     """
 
@@ -265,32 +268,46 @@ def sparse_norm_out_of_core(data, idxs, dims):
 
     if Tsize == 0.0:
         raise ValueError('Out-of-core sparse tensor must contain nonzero values.')
+        
+    # Release cached file pages on systems supporting POSIX file advice.
+    if hasattr(os, 'posix_fadvise') and hasattr(os, 'POSIX_FADV_DONTNEED'):
+        for A in (data, idxs):
+            if isinstance(A, np.memmap) and A.filename is not None:
+                try:
+                    with open(A.filename, 'rb') as f:
+                        os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+                except OSError:
+                    pass
 
     return Tsize
 
 
 def sparse_residual_out_of_core(data, idxs, dims, Tsize, factors):
     """
-    Compute the relative error between a sparse tensor and its CPD, including both zero and nonzero entries. The 
-    computation is performed in blocks without explicitly storing the approximated tensor, allowing the original tensor 
+    Compute the relative error between a sparse tensor and its CPD, including both zero and nonzero entries. The
+    computation is performed in blocks without explicitly storing the approximated tensor, allowing the original tensor
     to be stored on disk.
 
-    Inputs
-    ------
-    data: 1-D float array
+    Parameters
+    ----------
+    data : 1-D float array
         Nonzero tensor values, possibly memory mapped.
-    idxs: 2-D integer array
+
+    idxs : 2-D integer array
         Coordinates of the nonzero tensor entries.
-    dims: list, tuple or array
+
+    dims : list, tuple or array
         Tensor dimensions.
-    Tsize: float
+
+    Tsize : float
         Tsize = sparse_norm_out_of_core(data, idxs, dims)
-    factors: list of 2-D arrays
+
+    factors : list of 2-D arrays
         The factor matrices.
 
-    Outputs
+    Returns
     -------
-    error: float
+    error : float
         Relative error of the CPD.
     """
 
@@ -454,7 +471,7 @@ def make_final_outputs(num_steps, rel_error, accuracy, outputs, options):
 
 def make_options(options=None):
     """
-    This function constructs the whole class of options based on the options the user requested. 
+    This function constructs the whole class of options based on the options the user requested.
     This is the format read by the program.
 
     Some observations about the CG parameters:
@@ -584,7 +601,7 @@ def make_options(options=None):
 
 def tt_core(V, dims, r1, r2, l):
     """
-    Computes one core of the CPD Tensor Train (cpdtt) via truncated randomized SVD, using k >= r2 singular components 
+    Computes one core of the CPD Tensor Train (cpdtt) via truncated randomized SVD, using k >= r2 singular components
     for improved accuracy and retaining only r2.
     """
 
@@ -625,7 +642,7 @@ def tt_core(V, dims, r1, r2, l):
 
 def tt_error(T, G, dims, L):
     """
-    Given a tensor T and a computed CPD Tensor Train G = (G1,...,GL), this function computes the error between T and the 
+    Given a tensor T and a computed CPD Tensor Train G = (G1,...,GL), this function computes the error between T and the
     tensor associated to G.
     """
 
@@ -794,22 +811,26 @@ def gen_rand_tensor(dims, R, noise=0):
     Let W[l] be the l-th factor matrix of T, then T = (W[0], W[1], ..., W[L-1])*I, where I is a diagonal tensor of shape
     R x R x... x R (L times).
 
-    Input
-    -----
-    dims: tuple or list of ints
+    Parameters
+    ----------
+    dims : tuple or list of ints
         The dimensions of the tensor
-    R: int
+
+    R : int
         The rank of the tensor (must satisfy R < min(dims))
-    noise: float
+
+    noise : float
         Size of the noise added to the original tensor. Default is without noise.
 
-    Output
-    ------
-    T: float L-D array 
+    Returns
+    -------
+    T : float L-D array
         The tensor in coordinate format.
-    T_noise: float L-D array 
+
+    T_noise : float L-D array
         Noisy tensor in coordinate format.
-    orig_factors: list
+
+    orig_factors : list
         List of the factor matrices of T. We have that orig_factors[l] = W[l], as described above.
     """
 
@@ -834,30 +855,35 @@ def gen_rand_tensor(dims, R, noise=0):
 def gen_rand_sparse_tensor(dims, R, nnz):
     """
     This function generates a sparse random rank-R tensor T of shape (dims[0], dims[1], ..., dims[L-1]), where L is the
-    order of T. Each factor matrix of T is a sparse matrix of shape (dims[l], R) such that its entries are drawn from 
+    order of T. Each factor matrix of T is a sparse matrix of shape (dims[l], R) such that its entries are drawn from
     the standard Gaussian distribution (mean zero and variance one). The sparse representation of the factors matrices
-    (orig_factors) is given by a dictionary where the keys are the coordinates associated to the nonzero values of the 
+    (orig_factors) is given by a dictionary where the keys are the coordinates associated to the nonzero values of the
     matrix. T is given in the sparse format [data, idxs, dims] as described in the cpd function.
 
-    Input
-    -----
-    dims: tuple or list of ints
+    Parameters
+    ----------
+    dims : tuple or list of ints
         The dimensions of the tensor
-    R: int
+
+    R : int
         The rank of the tensor (must satisfy R < min(dims))
-    nnz: int
+
+    nnz : int
         Number of nonzero entries of each factor matrix. Usually the tensor will have more nonzero entries.
 
-    Output
-    ------
-    data: float 1-D array
+    Returns
+    -------
+    data : float 1-D array
         data[i] is the nonzero value of the tensor at index idxs[i, :].
-    idxs: int 2-D array
+
+    idxs : int 2-D array
         Let nnz be the number of nonzero entries of the tensor. Then idxs is an array
         of shape (nnz, L) such that idxs[i, :] is the index of the i-th nonzero entry.
-    dims: list or tuple
+
+    dims : list or tuple
         The dimensions (shape) of the tensor.
-    orig_factors: list
+
+    orig_factors : list
         List of the factor matrices of the tensor. Each matrix is sparse and defined by a dictionary such that each key
         is a tuple with a nonzero coordinate and the corresponding value is the nonzero value of the matrix. Along with
         the dictionary there is a tuple with the dimensions of the matrix.
@@ -919,14 +945,16 @@ def sparse2txt(idxs, data, filename, start=1):
     """
     Converts a sparse tensor in text format and saves it. The format is such that
     each row contains a sequence of the index values and the tensor value.
-    
-    Input
-    -----
-    idxs, data: float 1-D arrays
+
+    Parameters
+    ----------
+    idxs, data : float 1-D arrays
         The same arrays of the sparse tensor used in Tensor Fox.
-    filename: str
+
+    filename : str
         The name of the text file where the tensor wil be saved.
-    start: int
+
+    start : int
         In Tensor Fox the indexes starts at zero, but the same may not be true for
         other applications where the text file will be used. This parameter is a
         value to be added on the indexes.
@@ -945,11 +973,12 @@ def close_owned_maps(sparse_tensor, owned):
     """
     Close memory maps created by the file-based sparse tensor loaders.
 
-    Inputs
-    ------
-    sparse_tensor: list or None
+    Parameters
+    ----------
+    sparse_tensor : list or None
         Tensor values, coordinates and dimensions returned by a loader.
-    owned: sequence of ints
+
+    owned : sequence of ints
         Positions of arrays owned by the temporary-file wrapper. Maps
         provided directly by the user are not closed.
     """

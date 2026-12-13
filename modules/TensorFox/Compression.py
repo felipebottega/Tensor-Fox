@@ -1,34 +1,35 @@
 """
- Compression Module
- ==================
- This module is responsible for all routines related to the compression of tensors, which amounts to computing its
- MLSVD and truncating it.
+Compression Module
+==================
+This module is responsible for all routines related to the compression of tensors, which amounts to computing its
+MLSVD and truncating it.
 
- References
- ==========
+References
+==========
 
- - L. De Lathauwer, B. De Moor, and J. Vandewalle, A Multilinear Singular Value Decomposition, SIAM J. Matrix Anal.
-   Appl., 21 (2000), pp. 1253-1278.
+- L. De Lathauwer, B. De Moor, and J. Vandewalle, A Multilinear Singular Value Decomposition, SIAM J. Matrix Anal.
+  Appl., 21 (2000), pp. 1253-1278.
 
- - N. Vannieuwenhoven, R. Vandebril, and K. Meerbergen, A new truncation strategy for the higher-order singular value
-   decomposition, SIAM J. Sci. Comput. 34 (2012), no. 2, A1027-A1052.
-   
- - https://en.wikipedia.org/wiki/Higher-order_singular_value_decomposition#Computation
+- N. Vannieuwenhoven, R. Vandebril, and K. Meerbergen, A new truncation strategy for the higher-order singular value
+  decomposition, SIAM J. Sci. Comput. 34 (2012), no. 2, A1027-A1052.
 
- - N. Halko, P. Martinsson, and J. Tropp. Finding structure with randomness: probabilistic algorithms for constructing
-   approximate matrix decompositions (2009).
+- https://en.wikipedia.org/wiki/Higher-order_singular_value_decomposition#Computation
 
- - S. Voronin and P.Martinsson. RSVDPACK: Subroutines for computing partial singular value decompositions via
-   randomized sampling on single core, multi core, and GPU architectures (2015).
+- N. Halko, P. Martinsson, and J. Tropp. Finding structure with randomness: probabilistic algorithms for constructing
+  approximate matrix decompositions (2009).
+
+- S. Voronin and P.Martinsson. RSVDPACK: Subroutines for computing partial singular value decompositions via
+  randomized sampling on single core, multi core, and GPU architectures (2015).
 """
 
 # Python modules
 import sys
+import os
+import shutil
 import tempfile
 import time
-from contextlib import nullcontext
+from contextlib import nullcontext, ExitStack
 import numba
-import multiprocessing
 import numpy as np
 from numpy import identity, ones, empty, array, uint64, float32, float64, copy, sqrt, dot, argmax, newaxis, sign, log10
 from numpy.linalg import norm
@@ -50,39 +51,46 @@ def mlsvd(T, Tsize, R, options, ordering=None):
     UT is the list of the transposes of U.
     The parameter n_iter of the randomized SVD is set to 2. It is only good to increase this value when the tensor has
     much noise. Still this issue is addressed by the low rank CPD approximation, so n_iter=2 is enough.
-    We remark that if T is given as a sparse tensor, the component 'data' must be a float32.
 
-    Inputs
-    ------
-    T: float array or list
-        Tensor in coordinates, or sparse tensor T = [data, idxs, dims]. 
-        For out-of-core MLSVD, data and idxs must be NumPy .npy arrays opened with np.load(path, mmap_mode='r'). The 
-        array data has shape (nnz,) and floating-point values, idxs has shape (nnz, L) and contains zero-based integer 
-        indices, one unique coordinate row per nonzero tensor entry. dims is a small sequence of L positive integers. 
-        data[i] is the value at coordinate idxs[i, :]. Both disk-backed arrays may have arbitrary entry order. Temporary 
+    Parameters
+    ----------
+    T : float array or list
+        Tensor in coordinates, or sparse tensor T = [data, idxs, dims].
+        For out-of-core MLSVD, data and idxs must be NumPy .npy arrays opened with np.load(path, mmap_mode='r'). The
+        array data has shape (nnz,) and floating-point values, idxs has shape (nnz, L) and contains zero-based integer
+        indices, one unique coordinate row per nonzero tensor entry. dims is a small sequence of L positive integers.
+        data[i] is the value at coordinate idxs[i, :]. Both disk-backed arrays may have arbitrary entry order. Temporary
         disk files are used to group fibers, while the factor matrices and dense compressed core remain in RAM.
-    Tsize: float
+
+    Tsize : float
         Frobenius norm of T.
-    R: int
+
+    R : int
         An upper bound for the multilinear rank of T. Normally one will use the rank of T.
-    options: class
+
+    options : class
         Class with the parameters previously defined.
-    ordering: sequence of ints or None
-        Physical column indices in idxs corresponding to the logical tensor modes. This parameter is mandatory for 
-        out-of-core sparse tensors. If the modes have not been reordered, use ordering=np.arange(len(dims)). This 
+
+    ordering : sequence of ints or None
+        Physical column indices in idxs corresponding to the logical tensor modes. This parameter is mandatory for
+        out-of-core sparse tensors. If the modes have not been reordered, use ordering=np.arange(len(dims)). This
         parameter is ignored for dense and in-memory sparse tensors.
 
-    Outputs
+    Returns
     -------
-    S: float array
+    S : float array
         Core tensor of the MLSVD.
-    U: list of float 2-D arrays or None
+
+    U : list of float 2-D arrays or None
         List with truncated matrices of the original U, or None when compression is disabled.
-    T1: float 2-D array, sparse matrix or None
+
+    T1 : float 2-D array, sparse matrix or None
         First unfolding of T, or None when compression is disabled or the out-of-core path is used.
-    sigmas: list of float 1-D arrays or None
+
+    sigmas : list of float 1-D arrays or None
         List with truncated arrays of the original sigmas, or None when compression is disabled.
-    rel_error: float or None
+
+    rel_error : float or None
         Only available if display > 2 or display < -1. Equal to zero when compression is disabled.
     """   
 
@@ -109,9 +117,10 @@ def mlsvd(T, Tsize, R, options, ordering=None):
             data = array(data, dtype=float64)
             idxs = array(idxs, dtype=uint64)
         dims = array(dims)
-        numba.set_num_threads(max(1, int(multiprocessing.cpu_count() - 2)) if num_threads is None else num_threads)
+        numba.set_num_threads(max(1, int(numba.config.NUMBA_NUM_THREADS - 2)) if num_threads is None else num_threads)
     else:
         dims = T.shape
+        numba.set_num_threads(numba.config.NUMBA_NUM_THREADS if num_threads is None else num_threads)
     L = len(dims) 
 
     # Make sure that the order of the tensor dimensions matches the order of the coordinates stored on disk.
@@ -168,14 +177,14 @@ def mlsvd(T, Tsize, R, options, ordering=None):
                     Tl = cnv.sparse_unfold(data, idxs, dims, l+1)
                 if profile:
                     end = time.time()
-                    print(f"MLSVD unfolding mode {l+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+                    print(f"    [profile] MLSVD unfolding mode {l+1} (shape {Tl.shape}): {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
                 if profile:
                     start = time.time()
                 mlsvd_method = 'sparse'
                 U, sigmas, Vlt, dim = compute_svd(Tl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, L, l, svd_n_components, fallback_ranks)
                 if profile:
                     end = time.time()
-                    print(f"MLSVD SVD mode {l+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+                    print(f"    [profile] MLSVD SVD mode {l+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
             # Compute (U_1^T,...,U_L^T)*T = S.
             UT = [U[l].T for l in range(L)]
@@ -186,23 +195,28 @@ def mlsvd(T, Tsize, R, options, ordering=None):
             S = mlinalg.sparse_multilin_mult(UT, data, idxs, dims, profile=profile)
             if profile:
                 end = time.time()
-                print(f"MLSVD sparse multilinear multiplication: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+                print(f"    [profile] MLSVD sparse multilinear multiplication: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
             
             success = True
         except (ValueError, OverflowError, MemoryError):
             # The sparse unfolding failed. Restart the MLSVD without explicit unfoldings.
             if display != 0:
-                print('    Switching to out-of-core MLSVD')
+                print('    Switching to the out-of-core MLSVD algorithm while keeping the tensor in RAM.')
             success = False
 
-        # In-memory sparse coordinates were already reordered by sort_dims.
+        # Retry the MLSVD using implicit Gram matrices.
         if not success:
             T1 = None
             Tl = None
             Vlt = None
+            UT = None
             U = []
             sigmas = []
-            S, U, sigmas = mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks)
+
+            try:
+                S, U, sigmas = mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks)
+            except Exception as e:
+                sys.exit(f"The in-memory MLSVD failed. Consider using the out-of-core approach. Error: {e}")
 
     # Compute MLSVD base on sequentially truncated method.
     elif mlsvd_method == 'seq':
@@ -224,7 +238,7 @@ def mlsvd(T, Tsize, R, options, ordering=None):
             S = cnv.foldback(Sl, S_dims, l+1)
             if profile:
                 end = time.time()
-                print(f"MLSVD sequential compression mode {l+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+                print(f"    [profile] MLSVD sequential compression mode {l+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
     # Compute MLSVD based on classic method.
     elif mlsvd_method == 'classic':
@@ -239,7 +253,7 @@ def mlsvd(T, Tsize, R, options, ordering=None):
             U, sigmas, Vlt, dim = compute_svd(Tl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, L, l, svd_n_components, fallback_ranks)
             if profile:
                 end = time.time()
-                print(f"MLSVD compression mode {l+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+                print(f"    [profile] MLSVD compression mode {l+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
         # Compute (U_1^T,...,U_L^T)*T = S.
         UT = [U[l].T for l in range(L)]
@@ -248,7 +262,7 @@ def mlsvd(T, Tsize, R, options, ordering=None):
         S = mlinalg.multilin_mult(UT, T1, dims)
         if profile:
             end = time.time()
-            print(f"MLSVD multilinear multiplication: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+            print(f"    [profile] MLSVD multilinear multiplication: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
     # Specific truncation is given by the user.
     if type(trunc_dims) == list and not (type(T) == list and out_of_core):
@@ -273,9 +287,6 @@ def mlsvd(T, Tsize, R, options, ordering=None):
             estimated_error = mlinalg.estimate_cpd_error(Tsize, sigmas, R, dims)
             if not np.isnan(estimated_error):
                 print(f"    Estimated minimum relative error for rank-{R} CPD = {estimated_error:.6e}")
-        if profile:
-            end = time.time()
-            print(f"MLSVD compression error: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
             
         return S, U, T1, sigmas, best_error
 
@@ -295,42 +306,55 @@ def compute_svd(Tl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, L, l, svd_n_com
     the rank heuristic, the memory-based fallback ranks, or svd_n_components when explicitly specified by the user.
     The resulting decomposition is further truncated by clean_compression.
 
-    Inputs
-    ------
-    Tl: float 2-D array or sparse matrix
+    Parameters
+    ----------
+    Tl : float 2-D array or sparse matrix
         Tensor unfolding to be decomposed.
-    U: list of float 2-D arrays
+
+    U : list of float 2-D arrays
         Previously computed compression matrices.
-    sigmas: list of float 1-D arrays
+
+    sigmas : list of float 1-D arrays
         Previously computed singular values.
-    dims: sequence of ints
+
+    dims : sequence of ints
         Dimensions of the original tensor.
-    R: int
+
+    R : int
         Reference rank used to determine the number of singular components.
-    mlsvd_method: str
+
+    mlsvd_method : str
         MLSVD method determining how the SVD is computed.
-    tol_mlsvd: float
+
+    tol_mlsvd : float
         Tolerance used to truncate the singular components.
-    L: int
+
+    L : int
         Order of the original tensor.
-    l: int
+
+    l : int
         Zero-based index of the current mode.
-    svd_n_components: int or None
+
+    svd_n_components : int or None
         Explicit number of singular components. Overrides the rank heuristic.
-    fallback_ranks: list
-         Compression ranks to use when the original MLSVD rank heuristic exceeds the available memory budget. An empty 
-         list means that the original heuristic is used. Ignored when svd_n_components is explicitly specified by the 
+
+    fallback_ranks : list
+         Compression ranks to use when the original MLSVD rank heuristic exceeds the available memory budget. An empty
+         list means that the original heuristic is used. Ignored when svd_n_components is explicitly specified by the
          user.
 
-    Outputs
+    Returns
     -------
-    U: list of float 2-D arrays
+    U : list of float 2-D arrays
         Compression matrices, including the newly computed factor.
-    sigmas: list of float 1-D arrays
+
+    sigmas : list of float 1-D arrays
         Singular values, including those of the current mode.
-    Vlt: float 2-D array
+
+    Vlt : float 2-D array
         Truncated right singular vectors of the decomposed matrix.
-    dim: int
+
+    dim : int
         Number of singular components retained after truncation.
     """
     
@@ -346,6 +370,15 @@ def compute_svd(Tl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, L, l, svd_n_com
 
     if mlsvd_method == 'sparse':
         Tl = mlinalg.sparse_dot(Tl)
+
+        # Convert sufficiently dense Gram matrices to dense arrays to speed up the randomized SVD, provided enough 
+        # available memory remains for a safe conversion.
+        size = Tl.shape[0] * Tl.shape[1]
+        density = Tl.nnz / size
+        dense_bytes = size * Tl.dtype.itemsize
+        if density >= 0.2 and dense_bytes <= 0.4 * psutil.virtual_memory().available:
+            Tl = Tl.toarray(order='C')
+
         Ul, sigma_l, Vlt = randomized_svd(Tl, n_components, n_oversamples=10, n_iter=2)
         sigma_l = sqrt(sigma_l)
     else:
@@ -365,22 +398,25 @@ def clean_compression(U, sigma, Vt, tol_mlsvd, L):
     defined by the parameter level. Higher level means harder constraints, which translates to bigger tensors after the
     truncation.
 
-    Inputs
-    ------
-    U, sigma, Vt: float arrays
+    Parameters
+    ----------
+    U, sigma, Vt : float arrays
         Arrays of some SVD of the form M = U * diag(sigma) * V^T.
-    tol_mlsvd: float
+
+    tol_mlsvd : float
         Tolerance criterion for the truncation. The idea is to obtain a truncation (U_1,...,U_L)*S such that
-        |T - (U_1,...,U_L)*S| / |T| < tol_mlsvd.
-    L: int
+        :math:`\\frac{\\|T-(U_1,\\ldots,U_L)\\cdot S\\|_F}{\\|T\\|_F}` < tol_mlsvd.
+
+    L : int
         Number of modes of the original tensor.
 
-    Outputs
+    Returns
     -------
-    U, sigma, Vt: float ndarrays
+    U, sigma, Vt : float ndarrays
         Arrays of the SVD after truncation.
-    dim: int
-        New dimension size after truncation. 
+
+    dim : int
+        New dimension size after truncation.
     """    
 
     # INITIALIZE RELEVANT VARIABLES.
@@ -410,8 +446,9 @@ def safe_sparse_dot(a, b):
     Parameters
     ----------
     a : array or sparse matrix
+
     b : array or sparse matrix
-    
+
     Returns
     -------
     dot_product : array or sparse matrix
@@ -525,7 +562,7 @@ def randomized_svd(M, n_components, n_oversamples=10, n_iter='auto', transpose='
         Whether the power iterations are normalized with step-by-step
         QR factorization (the slowest but most accurate), 'none'
         (the fastest but numerically unstable when `n_iter` is large, e.g.
-        typically 5 or larger). The 'auto' mode applies no normalization 
+        typically 5 or larger). The 'auto' mode applies no normalization
         if `n_iter` <= 2.
 
         .. versionadded:: 0.18
@@ -549,7 +586,7 @@ def randomized_svd(M, n_components, n_oversamples=10, n_iter='auto', transpose='
         The seed of the pseudo random number generator to use when shuffling
         the data, i.e. getting the random vectors to initialize the algorithm.
         Pass an int for reproducible results across multiple function calls.
-        See :term:`Glossary <random_state>`.
+        See the random_state glossary entry.
 
     Notes
     -----
@@ -747,60 +784,76 @@ def randomized_gram_eigh(records, row_map, nactive, k, seed, active_rows=None, d
     """
     Approximate the leading eigenpairs of the active unfolding Gram matrix.
 
-    The algorithm uses a randomized range finder with 10 oversampling vectors and 2 power iterations, followed by the 
-    Rayleigh-Ritz projection. These parameters follow those of the original randomized SVD in Tensor Fox. Every Gram 
+    The algorithm uses a randomized range finder with 10 oversampling vectors and 2 power iterations, followed by the
+    Rayleigh-Ritz projection. These parameters follow those of the original randomized SVD in Tensor Fox. Every Gram
     multiplication processes the sparse fibers in one pass.
 
-    Inputs
-    ------
-    records: structured array or memmap
+    Parameters
+    ----------
+    records : structured array, memmap or compressed fiber records
         Sparse entries grouped by fiber keys.
-    row_map: 1-D integer array
+
+    row_map : 1-D integer array
         Map from original unfolding rows to active-row indices.
-    nactive: int
+
+    nactive : int
         Number of active unfolding rows.
-    k: int
+
+    k : int
         Number of dominant eigenpairs to extract, at most nactive.
-    seed: int
+
+    seed : int
         Seed for the local Gaussian random number generator.
-    active_rows, dim: array and int or None
+
+    active_rows, dim : array and int or None
         Optional original row positions and dimension for direct factor construction.
-    tol_mlsvd, L: float and int or None
+
+    tol_mlsvd, L : float and int or None
         Optional original truncation criterion, applied before constructing eigenvectors.
-    output_limit: int or None
+
+    output_limit : int or None
         Optional explicit truncation of the output factor, without changing the computed spectrum.
-    profile: bool
+
+    profile : bool
         Report the time and resident memory of each out-of-core Gram product.
 
-    Outputs
+    Returns
     -------
-    eigenvalues: float 1-D array
+    eigenvalues : float 1-D array
         Approximate leading eigenvalues in descending order.
-    vectors: float 2-D array
+
+    vectors : float 2-D array
         Corresponding orthonormal eigenvectors in active-row coordinates.
     """
 
     n_oversamples = 10
-    n_iter = 2
     width = min(nactive, k + n_oversamples)
     rng = np.random.default_rng(seed)
     M = 8*int(nactive)*int(width)
     P = 8*int(width)**2
     aux.check_memory(max(2*M + P, M + 5*P), 'Randomized Gram eigendecomposition')
     Q = rng.standard_normal((nactive, width))
-    disk = isinstance(records, np.memmap)
+
+    # Reduce the number of power iterations when Gram products and basis factorizations become computationally expensive.
+    cost = len(records)*width + nactive*width**2
+    n_iter = 2 if cost < 10**10 else 1
+
+    # The external MLSVD contract is independent of where its sorted fibers
+    # reside. Keep the bounded factor construction and QR/LU path even for RAM.
+    external = active_rows is not None or isinstance(records, (np.memmap, crt.CompressedFiberRecords))
 
     def gram(X, label):
         t0 = time.time()
-        Y = crt.gram_active_matmat_csr(records, row_map, X)
-        if profile and disk:
-            print(f"    Implicit Gram product {label}: {time.time()-t0:.3f} seconds | RAM: {aux.memory_usage():.3f} GiB", flush=True)
+        Y = (crt.gram_active_matmat_out_of_core(records, row_map, X) if external else
+             crt.gram_active_matmat_csr(records, row_map, X))
+        if profile and external:
+            print(f"    [profile] Implicit Gram product {label}: {time.time()-t0:.3f} seconds | RAM: {aux.memory_usage():.3f} GiB", flush=True)
         return Y
 
     for i in range(n_iter):
         Y = gram(Q, i+1)
         del Q
-        if disk:
+        if external:
             Y = np.asfortranarray(Y)
             Q = gram_lu_basis(Y)
             del Y
@@ -812,7 +865,7 @@ def randomized_gram_eigh(records, row_map, nactive, k, seed, active_rows=None, d
     Y = gram(Q, n_iter+1)
     del Q
     Y = np.asfortranarray(Y)
-    if disk:
+    if external:
         Q = qr_basis(Y, block_size=1000000)
         del Y
     else:
@@ -822,7 +875,7 @@ def randomized_gram_eigh(records, row_map, nactive, k, seed, active_rows=None, d
     GQ = gram(Q, n_iter+2)
     B = Q.T @ GQ
     del GQ
-    if disk:
+    if external:
         # Symmetrize in place, using a vector rather than a second square matrix.
         for j in range(len(B)):
             values = (B[j, j+1:] + B[j+1:, j])*0.5
@@ -835,7 +888,7 @@ def randomized_gram_eigh(records, row_map, nactive, k, seed, active_rows=None, d
     del B
     indices = np.argsort(eigenvalues)[::-1][:k]
     eigenvalues = eigenvalues[indices]
-    if not disk:
+    if not external:
         return eigenvalues, Q @ V[:, indices]
 
     # Determine the retained eigenvectors before multiplying by Q. The full randomized subspace and the original 
@@ -865,40 +918,50 @@ def randomized_gram_eigh(records, row_map, nactive, k, seed, active_rows=None, d
 def mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=None):
     """
     Compute a truncated MLSVD of a sparse tensor without explicit unfoldings.
-
     Each unfolding is compressed using a randomized eigendecomposition of its implicit Gram matrix, restricted to the
     rows containing entries. In-memory tensors use the grouped sparse multilinear multiplication to compute the core,
     while memory-mapped tensors use the out-of-core implementation. Fibers are sorted in RAM for ordinary arrays and
-    in temporary disk files for memory-mapped arrays. The compressed core and factor matrices remain in RAM.
+    in bounded runs for memory-mapped arrays. The final sorted fibers stay in RAM when the uncompressed size fits
+    the memory policy, or in indexed Zstandard frames on disk. The compressed core and factor matrices remain in RAM.
+    Disk exhaustion is reported during compressed writes, since the actual compression ratio cannot be known in
+    advance. Temporary files are cleaned on exit, including on errors.
 
-    Inputs
-    ------
-    data: 1-D float array or memmap
+    Parameters
+    ----------
+    data : 1-D float array or memmap
         Nonzero tensor values, in the same order as the rows of idxs.
-    idxs: 2-D integer array or memmap
+
+    idxs : 2-D integer array or memmap
         Zero-based coordinates of the nonzero entries, in physical mode order.
-    dims: sequence of ints
+
+    dims : sequence of ints
         Dimensions of the tensor in logical mode order.
-    R: int
-         Reference rank used to determine the number of singular components computed in each mode. For sparse tensors, 
+
+    R : int
+         Reference rank used to determine the number of singular components computed in each mode. For sparse tensors,
          the multilinear rank may exceed R.
-    options: class
+
+    options : class
         Options from make_options, including truncation parameters and out_of_core_tempdir for intermediate files.
-    fallback_ranks: list
-         Compression ranks to use when the original MLSVD rank heuristic exceeds the available memory budget. An empty 
-         list means that the original heuristic is used. Ignored when svd_n_components is explicitly specified by the 
+
+    fallback_ranks : list
+         Compression ranks to use when the original MLSVD rank heuristic exceeds the available memory budget. An empty
+         list means that the original heuristic is used. Ignored when svd_n_components is explicitly specified by the
          user.
-    ordering: sequence of ints or None
+
+    ordering : sequence of ints or None
         Physical column indices for the logical modes. None means the coordinates already follow the logical mode order.
 
-    Outputs
+    Returns
     -------
-    S: float ndarray
+    S : float ndarray
         Dense compressed core of the MLSVD.
-    U: list of float 2-D arrays
+
+    U : list of float 2-D arrays
         Orthogonal compression matrices in logical mode order.
-    sigmas: list of float 1-D arrays
-        Singular values for compressed modes. Uncompressed modes contain NaNs, since their singular values are not 
+
+    sigmas : list of float 1-D arrays
+        Singular values for compressed modes. Uncompressed modes contain NaNs, since their singular values are not
         computed.
     """
 
@@ -906,7 +969,6 @@ def mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=Non
         ordering = np.arange(len(dims))
     
     L = len(dims)
-    chunk_size = aux.OUT_OF_CORE_CHUNK_SIZE
     out_of_core = isinstance(data, np.memmap) or isinstance(idxs, np.memmap)
     profile = options.profile
 
@@ -920,7 +982,7 @@ def mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=Non
     if type(tol_mlsvd) == list:
         tol_mlsvd = tol_mlsvd[0 if L > 3 else 1]
 
-    U, sigmas = [], []
+    components, needs_sort = [], []
     for l in range(L):
         dim = int(dims[l])
 
@@ -938,83 +1000,174 @@ def mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=Non
         if n_components < 1:
             raise ValueError('Out-of-core number of SVD components must be positive.')
         
-        if options.display != 0 and options.display != 5:
-            print('    Compressing unfolding mode', l+1, '(out-of-core)' if out_of_core else '(in-memory)')
+        components.append(n_components)
+        needs_sort.append(not (n_components == dim and
+                               (type(options.trunc_dims) != list or options.trunc_dims[l] >= dim)))
 
-        if profile:
-            start = time.time()
-        # The identity basis requires neither sorting nor eigendecomposition.
-        if n_components == dim and (type(options.trunc_dims) != list or options.trunc_dims[l] >= dim):
-            Ul = np.eye(dim)
-            sigma = np.full(dim, np.nan)
-        else:
-            temporary = tempfile.TemporaryDirectory(dir=options.out_of_core_tempdir, prefix='tensorfox_mlsvd_') if out_of_core else nullcontext()
-            with temporary as directory:
-                if out_of_core:
-                    records = crt.sorted_fibers(data, idxs, l, ordering, directory, profile=profile, dims=dims)
+    # Determine whether sorted fiber reuse can accelerate sparse multilinear multiplication.
+    free, reuse_mode = select_fiber_reuse(data, idxs, dims, ordering, components, needs_sort, options)
+
+    # Raw-size disk reservations would incorrectly reject highly compressible tensors.
+    # Compressed writes report actual disk exhaustion and TemporaryDirectory cleans up.
+    sort_directory = (options.out_of_core_tempdir or tempfile.gettempdir()) if out_of_core else None
+    if reuse_mode is not None:
+        print(f'    Sorted fiber reuse enabled for sparse multilinear multiplication (unfolding mode {reuse_mode+1}).', flush=True)
+
+    U, sigmas = [], []
+    retained = None
+    retained_records = None
+    with ExitStack() as retained_stack:
+        for l in range(L):
+            dim = int(dims[l])
+            n_components = components[l]
+            if options.display != 0 and options.display != 5:
+                print('    Compressing unfolding mode', l+1, '(out-of-core)' if out_of_core else '(in-memory)')
+
+            if profile:
+                start = time.time()
+            # The identity basis requires neither sorting nor eigendecomposition.
+            if not needs_sort[l]:
+                Ul = np.eye(dim)
+                sigma = np.full(dim, np.nan)
+            else:
+                if l == reuse_mode:
+                    retained = tempfile.TemporaryDirectory(dir=sort_directory, prefix='tensorfox_mlsvd_')
+                    retained_stack.callback(retained.cleanup)
+                    temporary = nullcontext(retained.name)
                 else:
-                    records = crt.sorted_fibers_in_memory(data, idxs, l, ordering)
+                    temporary = tempfile.TemporaryDirectory(dir=sort_directory, prefix='tensorfox_mlsvd_') if out_of_core else nullcontext()
+                with temporary as directory:
+                    if out_of_core:
+                        records = crt.sorted_fibers(data, idxs, l, ordering, directory, profile=profile, dims=dims,
+                                                    first_key=free if l == reuse_mode else None)
+                    else:
+                        records = crt.sorted_fibers_in_memory(data, idxs, l, ordering, profile=profile)
+                    try:
+                        if out_of_core:
+                            t0 = time.time()
+                            active_rows = np.flatnonzero(crt.active_fiber_rows_out_of_core(records, dim))
+                            if profile:
+                                print(f"    [profile] Active unfolding rows: {time.time()-t0:.3f} seconds | RAM: {aux.memory_usage():.3f} GiB", flush=True)
+                        else:
+                            active_rows = np.flatnonzero(crt.active_fiber_rows(records, dim))
+                        nactive = len(active_rows)
+                        row_map = np.full(dim, -1, dtype=np.int64)
+                        row_map[active_rows] = np.arange(nactive)
+                        n_components_eff = min(n_components, nactive)
+                        if out_of_core:
+                            limit = options.trunc_dims[l] if type(options.trunc_dims) == list else None
+                            eigenvalues, Ul = randomized_gram_eigh(records, row_map, nactive, n_components_eff, seed=l,
+                                                                  active_rows=active_rows, dim=dim, tol_mlsvd=tol_mlsvd,
+                                                                  L=L, output_limit=limit, profile=profile)
+                            sigma = np.sqrt(np.maximum(eigenvalues, 0.0))
+                        else:
+                            eigenvalues, vectors = randomized_gram_eigh(records, row_map, nactive, n_components_eff, seed=l)
+                            sigma = np.sqrt(np.maximum(eigenvalues, 0.0))
+                            Ul = np.zeros((dim, n_components_eff), dtype=np.float64)
+                            Ul[active_rows, :] = vectors
+                            del vectors
+                            Ul, sigma, _, _ = clean_compression(Ul, sigma, np.empty((len(sigma), 0)), tol_mlsvd, L)
+                        del active_rows, row_map, eigenvalues
+                    finally:
+                        # A retained array or indexed file descriptor stays alive
+                        # through the core contraction. Readers are scoped to each pass.
+                        if out_of_core and l == reuse_mode:
+                            retained_records = records
+                        del records
+
+            U.append(Ul)
+            sigmas.append(sigma)
+            if profile:
+                end = time.time()
+                print(f"    [profile] MLSVD implicit Gram compression mode {l+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+
+        UT = [u.T for u in U]
+        if out_of_core:
+            if options.display != 0 and options.display != 5:
+                print('    Computing sparse multilinear multiplication (out-of-core)')
+            if profile:
+                start = time.time()
+            if retained_records is not None:
+                print('    [profile] Reusing sorted fibers from unfolding mode', reuse_mode+1, flush=True)
                 try:
-                    if out_of_core:
-                        t0 = time.time()
-                        active_rows = np.flatnonzero(crt.active_fiber_rows_out_of_core(records, dim))
-                        if profile:
-                            print(f"    Active unfolding rows: {time.time()-t0:.3f} seconds | RAM: {aux.memory_usage():.3f} GiB", flush=True)
-                    else:
-                        active_rows = np.flatnonzero(crt.active_fiber_rows(records, dim))
-                    nactive = len(active_rows)
-                    row_map = np.full(dim, -1, dtype=np.int64)
-                    row_map[active_rows] = np.arange(nactive)
-                    n_components_eff = min(n_components, nactive)
-                    if out_of_core:
-                        limit = options.trunc_dims[l] if type(options.trunc_dims) == list else None
-                        eigenvalues, Ul = randomized_gram_eigh(records, row_map, nactive, n_components_eff, seed=l,
-                                                              active_rows=active_rows, dim=dim, tol_mlsvd=tol_mlsvd,
-                                                              L=L, output_limit=limit, profile=profile)
-                        sigma = np.sqrt(np.maximum(eigenvalues, 0.0))
-                    else:
-                        eigenvalues, vectors = randomized_gram_eigh(records, row_map, nactive, n_components_eff, seed=l)
-                        sigma = np.sqrt(np.maximum(eigenvalues, 0.0))
-                        Ul = np.zeros((dim, n_components_eff), dtype=np.float64)
-                        Ul[active_rows, :] = vectors
-                        del vectors
-                        Ul, sigma, _, _ = clean_compression(Ul, sigma, np.empty((len(sigma), 0)), tol_mlsvd, L)
-                    del active_rows, row_map, eigenvalues
+                    S = mlinalg.sparse_multilin_mult_out_of_core(UT, data, idxs, ordering,
+                                                                sorted_records=retained_records, sorted_mode=reuse_mode,
+                                                                sorted_free=free, profile=profile)
                 finally:
-                    if out_of_core:
-                        records._mmap.close()
-                    del records
-
-        U.append(Ul)
-        sigmas.append(sigma)
-        if profile:
-            end = time.time()
-            print(f"MLSVD implicit Gram compression mode {l+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
-
-    UT = [u.T for u in U]
-    if out_of_core:
-        if options.display != 0 and options.display != 5:
-            print('    Computing sparse multilinear multiplication (out-of-core)')
-        if profile:
-            start = time.time()
-        S = mlinalg.sparse_multilin_mult_out_of_core(UT, data, idxs, ordering, chunk_size)
-        if profile:
-            end = time.time()
-            print(f"MLSVD sparse multilinear multiplication (out-of-core): {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
-    else:
-        # In-memory tensors use grouped contractions without copying already ordered coordinates.
-        if options.display != 0:
-            print('    Computing sparse multilinear multiplication (in-memory)')
-        if profile:
-            start = time.time()
-        if not np.array_equal(ordering, np.arange(L)):
-            idxs = idxs[:, ordering]
-        S = mlinalg.sparse_multilin_mult(UT, data, idxs, dims, profile=profile)
-        if profile:
-            end = time.time()
-            print(f"MLSVD sparse multilinear multiplication (in-memory): {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+                    retained_records = None
+                    retained.cleanup()
+            else:
+                S = mlinalg.sparse_multilin_mult_out_of_core(UT, data, idxs, ordering, profile=profile)
+            if profile:
+                end = time.time()
+                print(f"    [profile] MLSVD sparse multilinear multiplication (out-of-core): {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+        else:
+            # In-memory tensors use grouped contractions without copying already ordered coordinates.
+            if options.display != 0:
+                print('    Computing sparse multilinear multiplication (in-memory)')
+            if profile:
+                start = time.time()
+            if not np.array_equal(ordering, np.arange(L)):
+                idxs = idxs[:, ordering]
+            S = mlinalg.sparse_multilin_mult(UT, data, idxs, dims, profile=profile)
+            if profile:
+                end = time.time()
+                print(f"    [profile] MLSVD sparse multilinear multiplication (in-memory): {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
     return S, U, sigmas
+
+
+def check_disk_space(required, stage, sort_directory):
+    available = shutil.disk_usage(sort_directory).free
+    if available < required:
+        sys.exit(
+            f'Insufficient disk space for out-of-core MLSVD ({stage}).\n'
+            f'    Directory: {sort_directory}\n'
+            f'    Available: {available/1024**3:.3f} GiB\n'
+            f'    Required:  {required/1024**3:.3f} GiB\n'
+            f'    Missing:   {(required-available)/1024**3:.3f} GiB'
+        )
+
+
+def select_fiber_reuse(data, idxs, dims, ordering, components, needs_sort, options):
+    """Select the free mode and retained unfolding independently of the available disk space."""
+    L = len(dims)
+    free = min(range(L), key=lambda j: (dims[j], j))
+    if L < 3 or not (isinstance(data, np.memmap) or isinstance(idxs, np.memmap)):
+        return free, None
+    if not needs_sort[free]:
+        print('    Sorted fiber reuse disabled: free mode uses the identity basis. Using standard sparse multilinear multiplication.', flush=True)
+        return free, None
+    candidates = [j for j in range(L) if j != free and needs_sort[j]]
+    if not candidates:
+        print('    Sorted fiber reuse disabled: no eligible unfolding to retain. Using standard sparse multilinear multiplication.', flush=True)
+        return free, None
+
+    # Prefer an unfolding that already has the free mode as its first key; otherwise retain the latest candidate.
+    candidate = max(candidates, key=lambda j: (next(k for k in range(L) if k != j) == free, j))
+    ranks = [min(k, options.trunc_dims[j]) if type(options.trunc_dims) == list else k
+             for j, k in enumerate(components)]
+    factor_bytes = 8*sum(int(d)*int(k) for d, k in zip(dims, ranks))
+    core_bytes = 8*mlinalg.multiply_dims(ranks)
+    available = psutil.virtual_memory().available-factor_bytes-core_bytes
+    budget, block_size, _ = mlinalg.core_workspace(available, data, idxs, L, mlinalg.SPARSE_CORE_BLOCK_SIZE)
+    if budget < 4096:
+        print('    WARNING: Insufficient estimated RAM workspace for sorted fiber reuse.', flush=True)
+        print(f'        Available workspace: {budget:,} bytes | Required: 4,096 bytes', flush=True)
+        print('        Using standard sparse multilinear multiplication, which may be significantly slower.', flush=True)
+        return free, None
+    if min(ranks) <= 0 or ranks[free] <= 1:
+        return free, None
+    # A retained file must have enough entries per global slice to benefit from grouping.
+    # If the original input already groups well, this also avoids an unnecessary sample of sorted data.
+    if (len(data) < 8*int(dims[free]) and
+            not mlinalg.core_grouping_worthwhile(idxs, int(ordering[free]), block_size)):
+        print('    Sorted fiber reuse disabled: too few entries per estimated slice. Using standard sparse multilinear multiplication.', flush=True)
+        return free, None
+    if not mlinalg.fragmented_core_slices(idxs, int(ordering[free]), dims[free], block_size, ranks, free_mode=free):
+        print('    Sorted fiber reuse disabled: estimated fragmentation benefit is insufficient. Using standard sparse multilinear multiplication.', flush=True)
+        return free, None
+    return free, candidate
 
 
 def memory_rank_heuristic(dims, R, memory_fraction=0.5):

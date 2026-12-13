@@ -5,8 +5,12 @@
 """
 
 import os
+import io
+import errno
+from bisect import bisect_right
 import time
 from concurrent.futures import ThreadPoolExecutor as _ThreadPoolExecutor
+from threading import local as _thread_local
 import numpy as np
 import mmap
 import psutil
@@ -14,6 +18,12 @@ from contextlib import contextmanager, ExitStack
 from numpy import dot, empty, zeros, float64, array, linspace, where
 from numba import njit, prange, get_num_threads
 from scipy.sparse import coo_matrix
+
+
+# Independent Zstandard frames keep the compression workspace bounded.
+_FIBER_ZSTD_FRAME_BYTES = 8*1024**2
+_FIBER_ZSTD_CONTEXT_BYTES = 2*1024**2
+_FIBER_RAM_FRACTION = 0.5
 
 
 @njit(nogil=True, parallel=True)
@@ -33,16 +43,23 @@ def fastnorm(A, B):
 
 
 @njit(nogil=True, parallel=True)
-def sparse_fastnorm_computations(data_approx_cols, idxs, factors, R, L, nnz):
-    for r in prange(R):
-        for i in range(nnz):
-            j = idxs[i]
-            p = 1
+def sparse_fastnorm_computations(idxs, factors, R, L, nnz):
+    data_approx = empty(nnz, dtype=float64)
+
+    for i in prange(nnz):
+        j = idxs[i]
+        value = 0.0
+
+        for r in range(R):
+            p = 1.0
             for l in range(L):
                 p *= factors[l][j[l], r]
-            data_approx_cols[i, r] += p
 
-    return data_approx_cols
+            value += p
+
+        data_approx[i] = value
+
+    return data_approx
 
 
 @njit(nogil=True, parallel=True)
@@ -1814,7 +1831,7 @@ def sparse_multilin_mult_blocked(UT, values, keys, mode, S, memory_fraction, pro
 
         stop = start + block_width
         if profile:
-            print(f"    MLSVD blocked columns {start}:{stop}/{width} | "
+            print(f"    [profile] MLSVD blocked columns {start}:{stop}/{width} | "
                   f"temporary budget: {budget / 2**30:.3f} GiB | "
                   f"estimated peak: {bytes_per_column * block_width / 2**30:.3f} GiB | "
                   f"RAM: {psutil.Process().memory_info().rss / 2**30:.3f} GiB", flush=True)
@@ -1858,14 +1875,14 @@ def sparse_multilin_mult_grouped(UT, data, idxs, S, memory_fraction=0.5, profile
         available_memory = psutil.virtual_memory().available
         budget = max(0, available_memory - S.nbytes) * memory_fraction
         if profile:
-            print(f"MLSVD contraction mode {mode+1} | "
+            print(f"    [profile] MLSVD contraction mode {mode+1} | "
                   f"values: {values.nbytes / 2**30:.3f} GiB | "
                   f"out: {required_memory / 2**30:.3f} GiB | "
                   f"temporary budget: {budget / 2**30:.3f} GiB | "
                   f"RAM: {psutil.Process().memory_info().rss / 2**30:.3f} GiB", flush=True)
         if required_memory > budget:
             if profile:
-                print("Switching to blocked sparse multilinear multiplication", flush=True)
+                print("    [profile] Switching to blocked sparse multilinear multiplication", flush=True)
             del remaining, unique, groups
             return sparse_multilin_mult_blocked(UT, values, keys, mode, S, memory_fraction, profile)
 
@@ -1877,28 +1894,6 @@ def sparse_multilin_mult_grouped(UT, data, idxs, S, memory_fraction=0.5, profile
     np.dot(UT[0][:, keys[:, 0]], values, out=S.reshape((UT[0].shape[0], -1)))
 
     return S
-
-
-@njit(inline='always')
-def fiber_merge_winner(buffers, positions, left, right):
-    """
-    Compare two run heads, breaking ties in favor of the earlier run.
-    """
-
-    if left < 0:
-        return right
-    if right < 0:
-        return left
-
-    a = buffers[left, positions[left]]['key']
-    b = buffers[right, positions[right]]['key']
-    for col in range(len(a)):
-        if a[col] < b[col]:
-            return left
-        if a[col] > b[col]:
-            return right
-
-    return min(left, right)
 
 
 @njit(nogil=True)
@@ -1917,8 +1912,28 @@ def merge_fiber_buffers(buffers, positions, counts, output, offset):
     for j in range(n):
         if positions[j] < counts[j]:
             tree[leaves+j] = j
+
     for j in range(leaves-1, 0, -1):
-        tree[j] = fiber_merge_winner(buffers, positions, tree[2*j], tree[2*j+1])
+        left, right = tree[2*j], tree[2*j+1]
+
+        if left < 0:
+            winner = right
+        elif right < 0:
+            winner = left
+        else:
+            a = buffers[left, positions[left]]['key']
+            b = buffers[right, positions[right]]['key']
+            for col in range(len(a)):
+                if a[col] < b[col]:
+                    winner = left
+                    break
+                if a[col] > b[col]:
+                    winner = right
+                    break
+            else:
+                winner = min(left, right)
+
+        tree[j] = winner
 
     while offset < len(output):
         best = tree[1]
@@ -1929,12 +1944,30 @@ def merge_fiber_buffers(buffers, positions, counts, output, offset):
         offset += 1
         positions[best] += 1
         if positions[best] == counts[best]:
-            # Do not choose another run until this one has been refilled or marked exhausted.
             return offset, best
 
         j = (leaves+best)//2
         while j > 0:
-            tree[j] = fiber_merge_winner(buffers, positions, tree[2*j], tree[2*j+1])
+            left, right = tree[2*j], tree[2*j+1]
+
+            if left < 0:
+                winner = right
+            elif right < 0:
+                winner = left
+            else:
+                a = buffers[left, positions[left]]['key']
+                b = buffers[right, positions[right]]['key']
+                for col in range(len(a)):
+                    if a[col] < b[col]:
+                        winner = left
+                        break
+                    if a[col] > b[col]:
+                        winner = right
+                        break
+                else:
+                    winner = min(left, right)
+
+            tree[j] = winner
             j //= 2
 
     return offset, -1
@@ -1956,25 +1989,268 @@ def read_fiber_buffer(source, buffer, count):
     return
 
 
-def merge_sorted_fibers(sources, destination, record_type, buffer_bytes=8*1024**2):
+def open_fiber_run(path, stack):
     """
-    Merge sorted fiber-record files using fixed-size input and output buffers, without mapping the files into RAM.
-    Records with equal keys retain their original run order.
+    Open a plain NPY file or a sequence of Zstandard frames containing NPY data.
+    """
 
-    Inputs
-    ------
-    sources: list of str
-        Paths to sorted NumPy record files with matching structured dtypes.
-    destination: str
-        Path to the merged NumPy record file.
-    record_type: NumPy dtype
-        Structured dtype containing the fiber key, row and value.
-    buffer_bytes: int
-        Maximum size in bytes of each buffer, unless one record exceeds this size. Default is 8 MiB.
+    source = stack.enter_context(open(path, 'rb', buffering=0))
+    if os.fspath(path).endswith('.zst'):
+        import zstandard as zstd
+        source = stack.enter_context(zstd.ZstdDecompressor().stream_reader(
+            source, read_across_frames=True, closefd=False))
+    return source
+
+
+class CompressedFiberRecords:
     """
+    Temporary sorted NPY data stored as independent Zstandard frames on disk. The in-memory index maps record offsets to
+    compressed file offsets. It is kept with the object for its entire lifetime, including retained-fiber reuse. The
+    owning TemporaryDirectory manages the file; no file handle is kept open here.
+    """
+
+    def __init__(self, path, dtype, starts, offsets):
+        self.path = path
+        self.dtype = np.dtype(dtype)
+        self.starts = tuple(starts)
+        self.offsets = tuple(offsets)
+
+    def __len__(self):
+        return self.starts[-1]
+
+    @property
+    def nbytes(self):
+        """Uncompressed size of the records, excluding the NPY header."""
+        return len(self)*self.dtype.itemsize
+
+
+class _CompressedFiberReader:
+    """
+    Read arbitrary record windows with at most one cached decoded frame. The index permits backward seeks for oversized
+    fibers without decompressing the preceding file. Adjacent windows reuse the last decoded frame.
+    """
+
+    def __init__(self, records, stack):
+        import zstandard as zstd
+        self.records = records
+        self.source = stack.enter_context(open(records.path, 'rb'))
+        self.decoder = zstd.ZstdDecompressor()
+        self.frame = -1
+        self.raw = None
+
+    def _load(self, frame):
+        if frame != self.frame:
+            offsets, starts = self.records.offsets, self.records.starts
+            self.source.seek(offsets[frame])
+            size = offsets[frame+1]-offsets[frame]
+            payload = self.source.read(size)
+            if len(payload) != size:
+                raise OSError('Unexpected end of compressed sorted fibers.')
+            expected = (starts[frame+1]-starts[frame])*self.records.dtype.itemsize
+            # Release the previous frame before allocating its replacement.
+            self.raw = None
+            self.raw = self.decoder.decompress(payload, max_output_size=expected)
+            if len(self.raw) != expected:
+                raise OSError('Invalid decoded sorted fiber frame size.')
+            self.frame = frame
+
+    def read(self, start, stop):
+        """Return a bounded record window, using a zero-copy view within a frame."""
+        records = self.records
+        if not 0 <= start <= stop <= len(records):
+            raise IndexError('Sorted fiber window is out of bounds.')
+        if start == stop:
+            return np.empty(0, dtype=records.dtype)
+        starts = records.starts
+        frame = bisect_right(starts, start)-1
+        self._load(frame)
+        if stop <= starts[frame+1]:
+            return np.frombuffer(self.raw, dtype=records.dtype, count=stop-start,
+                                 offset=(start-starts[frame])*records.dtype.itemsize)
+
+        # A window spanning frames is assembled directly into one bounded array.
+        # No full-file decompression or concatenation of large arrays is needed.
+        output = np.empty(stop-start, dtype=records.dtype)
+        pos = start
+        while pos < stop:
+            self._load(frame)
+            end = min(stop, starts[frame+1])
+            output[pos-start:end-start] = np.frombuffer(
+                self.raw, dtype=records.dtype, count=end-pos,
+                offset=(pos-starts[frame])*records.dtype.itemsize)
+            pos = end
+            frame += 1
+        output.flags.writeable = False
+        return output
+
+
+def fiber_source(records, stack):
+    """Open a window reader for compressed records, RAM arrays or legacy memmaps."""
+    if isinstance(records, CompressedFiberRecords):
+        return _CompressedFiberReader(records, stack)
+    return sparse_norm_source(records, stack)
+
+
+@contextmanager
+def fiber_block(records, source, start, stop):
+    """Provide the same structured NumPy window independently of fiber storage."""
+    if isinstance(records, CompressedFiberRecords):
+        yield source.read(start, stop)
+    else:
+        with sparse_norm_block(records, source, start, stop) as block:
+            yield block
+
+
+def fiber_reader_workspace(records):
+    """Additional bounded codec workspace, outside the requested record window."""
+    if isinstance(records, CompressedFiberRecords):
+        return 2*_FIBER_ZSTD_FRAME_BYTES + _FIBER_ZSTD_CONTEXT_BYTES
+    return 0
+
+
+class _FiberWriter:
+    """
+    Append sorted records directly to a RAM array or compressed disk frames.
+    """
+
+    def __init__(self, target, destination, count, dtype):
+        self.target = target
+        self.destination = destination
+        self.dtype = dtype
+        self.count = count
+        self.written = 0
+        self.size = 0
+        self.t_compress = 0.0
+        self.t_write = 0.0
+        self.in_memory = isinstance(destination, np.ndarray)
+        if not self.in_memory:
+            import zstandard as zstd
+            self.compressor = zstd.ZstdCompressor(level=1)
+            self._compressors = _thread_local()
+            stream = io.BytesIO()
+            header = {'descr': np.lib.format.dtype_to_descr(dtype),
+                      'fortran_order': False, 'shape': (count,)}
+            np.lib.format.write_array_header_1_0(stream, header)
+            target.write(self.compressor.compress(stream.getvalue()))
+            self.starts = [0]
+            self.offsets = [target.tell()]
+
+    def _compress_frame(self, block):
+        """Compress one frame using a private context reused by its worker."""
+        if not hasattr(self._compressors, 'compressor'):
+            import zstandard as zstd
+            self._compressors.compressor = zstd.ZstdCompressor(level=1)
+        return self._compressors.compressor.compress(memoryview(block).cast('B'))
+
+    def _write_frame(self, payload, count, profile):
+        """Write one frame in order and update the record and file indexes."""
+        t0 = time.time() if profile else 0.0
+        self.target.write(payload)
+        if profile:
+            self.t_write += time.time()-t0
+        self.written += count
+        self.size += len(payload)
+        self.starts.append(self.written)
+        self.offsets.append(self.offsets[-1]+len(payload))
+
+    def append(self, records, profile=False, executor=None):
+        """Append a RAM window, optionally compressing its frames in parallel.
+
+        The caller owns the reusable executor. All compression finishes before
+        returning, so the merge output buffer can safely be overwritten. Disk
+        writes and index updates remain serial and in original frame order.
+        """
+        if self.in_memory:
+            t0 = time.time() if profile else 0.0
+            self.destination[self.written:self.written+len(records)] = records
+            self.written += len(records)
+            if profile:
+                self.t_write += time.time()-t0
+            return
+
+        capacity = max(1, _FIBER_ZSTD_FRAME_BYTES//self.dtype.itemsize)
+        if executor is not None and len(records) > capacity:
+            # These slices are views, not copies. Only one output window is
+            # compressed at a time, bounding the queued compressed payloads.
+            blocks = [records[start:start+capacity] for start in range(0, len(records), capacity)]
+            t0 = time.time() if profile else 0.0
+            payloads = list(executor.map(self._compress_frame, blocks))
+            if profile:
+                self.t_compress += time.time()-t0
+            for block, payload in zip(blocks, payloads):
+                self._write_frame(payload, len(block), profile)
+            return
+
+        # External sort already runs in parallel across runs. Do not create
+        # nested pools for those writers or for single-frame merge windows.
+        for start in range(0, len(records), capacity):
+            block = records[start:start+capacity]
+            t0 = time.time() if profile else 0.0
+            payload = self.compressor.compress(memoryview(block).cast('B'))
+            if profile:
+                self.t_compress += time.time()-t0
+            self._write_frame(payload, len(block), profile)
+            del payload
+
+    def result(self):
+        """Return the finished array or indexed compressed file descriptor."""
+        if self.written != self.count:
+            raise OSError('Incomplete sorted fiber output.')
+        if self.in_memory:
+            self.destination.flags.writeable = False
+            return self.destination
+        return CompressedFiberRecords(self.destination, self.dtype, self.starts, self.offsets)
+
+
+@contextmanager
+def fiber_output(destination, count, dtype):
+    """
+    Own the output handle and report actual disk exhaustion, not raw-size estimates.
+    """
+
+    if isinstance(destination, np.ndarray):
+        yield _FiberWriter(None, destination, count, dtype)
+    else:
+        try:
+            with open(destination, 'wb') as target:
+                yield _FiberWriter(target, destination, count, dtype)
+        except OSError as exc:
+            if exc.errno == errno.ENOSPC:
+                raise OSError(errno.ENOSPC, 'Insufficient disk space for compressed sorted fibers',
+                              destination) from exc
+            raise
+
+
+def fiber_destination(path, count, dtype, available=None):
+    """
+    Prefer an uncompressed RAM array below half the available memory. Fall back to compressed disk storage if the
+    allocation itself fails. The caller budgets sorting/merge workspace separately from this result array.
+    """
+
+    if available is None:
+        available = psutil.virtual_memory().available
+    if count*dtype.itemsize < _FIBER_RAM_FRACTION*available:
+        try:
+            return np.empty(count, dtype=dtype)
+        except MemoryError:
+            pass
+    return path
+
+
+def merge_sorted_fibers(sources, destination, record_type, buffer_bytes=8*1024**2, profile=False):
+    """
+    Merge compressed NPY runs using bounded reusable input and output buffers. Equal keys retain their original run
+    order. Outputs are compressed directly in RAM before writing to disk, or copied into a preallocated RAM array.
+    Independent output frames are compressed by a reusable thread pool, input reads, the stable merge and output writes
+    remain serial.
+    """
+
+    t_read, t_merge = 0.0, 0.0
 
     with ExitStack() as stack:
-        runs = [stack.enter_context(open(path, 'rb', buffering=0)) for path in sources]
+        # Streaming decoders fill the merge buffers directly; the frame index is only needed by consumers that can 
+        # revisit arbitrary record windows.
+        runs = [open_fiber_run(record.path, stack) for record in sources]
         lengths = []
         for run in runs:
             version = np.lib.format.read_magic(run)
@@ -2002,9 +2278,12 @@ def merge_sorted_fibers(sources, destination, record_type, buffer_bytes=8*1024**
         positions = np.zeros(len(runs), dtype=np.int64)
 
         def refill(j):
+            nonlocal t_read
             count = min(input_size, int(remaining[j]))
             if count:
+                t0 = time.time()
                 read_fiber_buffer(runs[j], buffers[j], count)
+                t_read += time.time()-t0
             remaining[j] -= count
             counts[j] = count
             positions[j] = 0
@@ -2012,42 +2291,44 @@ def merge_sorted_fibers(sources, destination, record_type, buffer_bytes=8*1024**
         for j in range(len(runs)):
             refill(j)
 
-        header = {'descr': np.lib.format.dtype_to_descr(record_type),
-                  'fortran_order': False, 'shape': (total,)}
-        with open(destination, 'wb', buffering=0) as target:
-            np.lib.format.write_array_header_1_0(target, header)
+        # Compression is CPU-only. Limit the pool to the useful frame count, rather than the number of open runs or a 
+        # fixed hardware thread cap. The same pool is reused for all output windows of this merge.
+        executor = None
+        if not isinstance(destination, np.ndarray):
+            workers = fiber_merge_compression_workers(output.nbytes)
+            if workers > 1:
+                executor = stack.enter_context(_ThreadPoolExecutor(max_workers=workers))
+
+        with fiber_output(destination, total, record_type) as writer:
             written, offset = 0, 0
             while written + offset < total:
+                t0 = time.time()
                 offset, exhausted = merge_fiber_buffers(buffers, positions, counts, output, offset)
+                t_merge += time.time()-t0
                 if exhausted >= 0:
                     refill(exhausted)
                 if offset == len(output) or written + offset == total:
-                    output[:offset].tofile(target)
+                    writer.append(output[:offset], profile=profile, executor=executor)
                     written += offset
                     offset = 0
                 elif exhausted < 0:
                     raise OSError('Sorted fiber runs ended before all records were merged.')
+            t0 = time.time()
+        result = writer.result()
 
-    return
+    return result
 
 
-def write_sorted_fiber_run(data, idxs, mode_col, other_cols, record_type, path, buffer_bytes=8*1024**2):
+def write_sorted_fiber_run(data, idxs, mode_col, other_cols, record_type, destination, buffer_bytes=8*1024**2):
     """
-    Sort one block by fiber keys and write the records sequentially in small batches.
-    The input arrays are RAM blocks, and no full structured record array is allocated.
+    Stably sort one RAM block and emit bounded batches to RAM or compressed disk.
     """
 
-    # The coordinates are nonnegative, so sorting the original integer columns
-    # is equivalent to sorting the unsigned keys stored in the output records.
     order = np.lexsort(tuple(idxs[:, col] for col in other_cols[::-1]))
-    # Bound the memory used to gather and write sorted records.
     batch_size = min(max(1, len(data)//4), max(1, buffer_bytes // record_type.itemsize))
     records = np.empty(batch_size, dtype=record_type)
-    header = {'descr': np.lib.format.dtype_to_descr(record_type),
-              'fortran_order': False, 'shape': (len(data),)}
 
-    with open(path, 'wb', buffering=0) as output:
-        np.lib.format.write_array_header_1_0(output, header)
+    with fiber_output(destination, len(data), record_type) as writer:
         for start in range(0, len(data), batch_size):
             stop = min(start + batch_size, len(data))
             positions = order[start:stop]
@@ -2057,15 +2338,15 @@ def write_sorted_fiber_run(data, idxs, mode_col, other_cols, record_type, path, 
                 rec['key'][:, j] = block[:, col]
             rec['row'] = block[:, mode_col]
             rec['value'] = data[positions]
-            rec.tofile(output)
+            writer.append(rec)
             del block
 
-    return path
+    return writer.result()
 
 
 def fiber_record_type(idxs, L, dims=None):
     """
-    Choose the smallest supported coordinate type without scanning the tensor. When supplied, dims contains the 
+    Choose the smallest supported coordinate type without scanning the tensor. When supplied, dims contains the
     validated tensor dimensions. Otherwise, the integer dtype of the original coordinates provides a safe upper bound.
     Tensor values always remain float64.
     """
@@ -2080,32 +2361,71 @@ def fiber_record_type(idxs, L, dims=None):
     return np.dtype([('key', coord_type, (L-1,)), ('row', coord_type), ('value', '<f8')])
 
 
+def fiber_merge_compression_workers(buffer_bytes):
+    """
+    Limit CPU-only compression to Numba threads and useful output frames. Round up the byte ratio rather than rounding
+    down an aligned buffer, so a 64 MiB window with a few alignment bytes removed can still use eight workers.
+    A possible tiny extra frame is handled by the same pool.
+    """
+
+    frames = max(1, (buffer_bytes+_FIBER_ZSTD_FRAME_BYTES-1)//_FIBER_ZSTD_FRAME_BYTES)
+    return min(get_num_threads(), frames)
+
+
+def fiber_merge_workspace(fan_in, buffer_bytes):
+    """
+    Estimate bounded merge buffers, compressed payloads and codec contexts.
+    """
+
+    workers = fiber_merge_compression_workers(buffer_bytes)
+
+    # One decoder per input, the writer's serial compressor (also used for the
+    # header and small windows), and one context per parallel worker if needed.
+    contexts = fan_in+1+(workers if workers > 1 else 0)
+
+    # Input buffers, one output buffer and two buffer equivalents for compressed
+    # payloads and codec I/O, including worst-case small compression expansion.
+    return (fan_in+3)*buffer_bytes + contexts*_FIBER_ZSTD_CONTEXT_BYTES
+
+
 def fiber_merge_plan(n_runs, record_type):
     """
-    Choose the merge fan-in and buffer size using 2% of currently available RAM, capped at 512 MiB. Prefer fewer merge 
-    passes by sharing the budget between more input buffers, down to 1 MiB where possible. At very low memory, a
-    two-way merge can use smaller buffers. Limit simultaneously open files.
+    Choose fan-in and aligned buffer size within the existing RAM budget. Use 10% of available RAM, capped at 4 GiB.
+    Preserve the existing preference for fewer merge passes and account for all parallel compression contexts.
+    The workspace estimate grows monotonically with the buffer size, allowing a bounded binary search without a fixed
+    compression worker count.
     """
 
     if n_runs < 2:
-        return n_runs, 8*1024**2
+        return n_runs, _FIBER_ZSTD_FRAME_BYTES
 
     itemsize = record_type.itemsize
-    budget = min(512*1024**2, int(psutil.virtual_memory().available * 0.1))
-    if budget < 3*itemsize:
+    budget = min(4*1024**3, int(psutil.virtual_memory().available * 0.1))
+    context = _FIBER_ZSTD_CONTEXT_BYTES
+    if budget < fiber_merge_workspace(2, itemsize):
         raise MemoryError('Insufficient memory for external fiber merge buffers.')
 
-    min_buffer = max(itemsize, min(1024**2, budget//3))
-    fan_in = min(n_runs, 128, max(2, budget//min_buffer-1))
-    buffer_bytes = min(64*1024**2, budget//(fan_in+1))
-    buffer_bytes = (buffer_bytes//itemsize)*itemsize
-
+    # At the preferred minimum buffer size (at most 1 MiB), compression is
+    # serial, so the original fan-in policy remains valid.
+    min_buffer = max(itemsize, min(1024**2, (budget-3*context)//5))
+    fan_in = min(n_runs, 128, max(2, (budget-context-3*min_buffer)//(context+min_buffer)))
+    lo, hi = 1, min(64*1024**2, budget//(fan_in+3))//itemsize
+    while lo < hi:
+        mid = (lo+hi+1)//2
+        if fiber_merge_workspace(fan_in, mid*itemsize) <= budget:
+            lo = mid
+        else:
+            hi = mid-1
+    buffer_bytes = lo*itemsize
+    if fiber_merge_workspace(fan_in, buffer_bytes) > budget:
+        raise MemoryError('Insufficient memory for external fiber merge buffers.')
+    
     return fan_in, buffer_bytes
 
 
 def sparse_norm_source(A, stack):
     """
-    Open the backing file of a shared memmap for independent block mappings. Ordinary arrays and private copy-on-write 
+    Open the backing file of a shared memmap for independent block mappings. Ordinary arrays and private copy-on-write
     mappings must be read in place.
     """
 
@@ -2154,67 +2474,105 @@ def sparse_norm_block(A, source, start, stop):
     return
 
 
-def sorted_fibers(data, idxs, mode, ordering, tempdir, profile=False, dims=None):
+def sorted_fibers(data, idxs, mode, ordering, tempdir, profile=False, dims=None, first_key=None):
     """
-    Externally sort sparse entries by fiber keys for one unfolding mode. Independent runs are sorted in parallel using 
-    the configured number of Numba threads. The total memory budget is shared by all workers and sorted records are 
-    written in small batches.
+    Externally sort sparse entries by fiber keys for one unfolding mode. Independent runs are sorted in parallel using
+    the configured number of Numba threads. The total memory budget is shared by all workers and sorted records are
+    written in small Zstandard-compressed batches. The final sorted result stays uncompressed in RAM if it fits the
+    memory policy; otherwise it remains compressed on disk.
 
-    Inputs
-    ------
-    data, idxs: arrays or memmaps
+    Parameters
+    ----------
+    data, idxs : arrays or memmaps
         Sparse tensor values and zero-based coordinates.
-    mode: int
+
+    mode : int
         Logical mode whose fibers will be grouped.
-    ordering: sequence of ints
+
+    ordering : sequence of ints
         Physical index column corresponding to each logical tensor mode.
-    tempdir: str
+
+    tempdir : str
         Directory in which intermediate sorted runs are stored.
-    profile: bool
+
+    profile : bool
         Whether to report the times of run creation and external merging.
-    dims: sequence of ints or None
-        Validated tensor dimensions, used to select the coordinate type of the temporary records. If None, the original 
+
+    dims : sequence of ints or None
+        Validated tensor dimensions, used to select the coordinate type of the temporary records. If None, the original
         coordinate dtype determines the type.
 
-    Outputs
+    first_key : int or None
+        Optional logical mode to use as the first fiber key. Must differ from mode. The full fiber key is unchanged
+        apart from the permutation of its coordinates.
+
+    Returns
     -------
-    records: structured memmap
+    records : structured ndarray or CompressedFiberRecords
         Sorted tensor entries with key (other modes), row and value fields.
+        Use fiber_source/fiber_block to read bounded windows from either representation.
     """
 
     L = len(ordering)
     mode_col = int(ordering[mode])
-    other_cols = [int(ordering[j]) for j in range(L) if j != mode]
+    other_modes = [j for j in range(L) if j != mode]
+    if first_key is not None:
+        if first_key not in other_modes:
+            raise ValueError('The first fiber key must be a logical mode different from the unfolding mode.')
+        other_modes.remove(first_key)
+        other_modes.insert(0, first_key)
+    other_cols = [int(ordering[j]) for j in other_modes]
     record_type = fiber_record_type(idxs, L, dims)
     if len(data) == 0:
         raise ValueError('Out-of-core MLSVD requires at least one nonzero tensor entry.')
 
     # Budget the private input copies, sorting workspace and the bounded output/gather buffers across all workers. 
     # Source mappings are released before sorting, so the permutation never causes random disk reads.
-    memory_budget = int(psutil.virtual_memory().available * 0.4)
+    available = psutil.virtual_memory().available
+    memory_budget = int(available * 0.8)
     source_bytes = data.dtype.itemsize + L*idxs.dtype.itemsize
     coord_dtype = record_type.fields['row'][0]
     bytes_per_record = max(48, source_bytes + record_type.itemsize + 8, record_type.itemsize + 24 + (L-1)*coord_dtype.itemsize)
-    if memory_budget < bytes_per_record + 3*record_type.itemsize:
+    if memory_budget < bytes_per_record + 5*record_type.itemsize + _FIBER_ZSTD_CONTEXT_BYTES:
         raise MemoryError('Insufficient memory for external fiber sorting.')
 
     def run_plan(workers):
-        share = memory_budget//workers
-        # Keep up to 8 MiB for output, with room for the corresponding
-        # coordinate and value gathers. Scale down at low available RAM.
-        buffer_bytes = min(8*1024**2, max(record_type.itemsize, share//16))
-        return max(1, (share-3*buffer_bytes)//bytes_per_record), buffer_bytes
+        share = memory_budget//workers - _FIBER_ZSTD_CONTEXT_BYTES
+        # Keep up to 8 MiB for the record batch, with room for gather and compressed output buffers. Each worker owns 
+        # its compressor.
+        if share < bytes_per_record + 5*record_type.itemsize:
+            raise MemoryError('Insufficient memory per external fiber sort worker.')
+        buffer_bytes = min(_FIBER_ZSTD_FRAME_BYTES, max(record_type.itemsize, share//16))
+        return max(1, (share-5*buffer_bytes)//bytes_per_record), buffer_bytes
 
     max_records, buffer_bytes = run_plan(1)
-    workers = 1 if len(data) <= max_records else min(get_num_threads(), max(1, memory_budget//(1024**2)))
+    workers = 1 if len(data) <= max_records else min(get_num_threads(), 16)
     chunk_size, buffer_bytes = run_plan(workers)
     chunk_size = min(len(data), chunk_size)
     n_runs = (len(data) + chunk_size - 1) // chunk_size
 
+    if profile:
+        print(f"    [profile] External fiber sort: {n_runs} runs | {workers} workers | "
+            f"{chunk_size:,} entries per run | "
+            f"auxiliary memory budget: {memory_budget / 2**30:.3f} GiB | "
+            f"{record_type.itemsize} bytes per record", flush=True)
+
+    # A single run can bypass disk entirely, provided its final array and sorting workspace fit simultaneously. 
+    # Multi-run sorts choose final storage after releasing the workers' private arrays, just before the last merge.
+    single_destination = os.path.join(tempdir, 'run_0.npy.zst')
+    raw_bytes = len(data)*record_type.itemsize
+    if (n_runs == 1 and raw_bytes + len(data)*bytes_per_record + 5*buffer_bytes
+            + _FIBER_ZSTD_CONTEXT_BYTES <= memory_budget):
+        single_destination = fiber_destination(single_destination, len(data), record_type, available)
+    if not isinstance(single_destination, np.ndarray):
+        # Fail before expensive copies if compressed storage will be needed.
+        import zstandard
+
     def create_run(i):
         start = i * chunk_size
         stop = min(start + chunk_size, len(data))
-        path = os.path.join(tempdir, 'run_' + str(i) + '.npy')
+        destination = (single_destination if n_runs == 1 else
+                       os.path.join(tempdir, 'run_' + str(i) + '.npy.zst'))
         with ExitStack() as stack:
             idx_source = sparse_norm_source(idxs, stack)
             data_source = sparse_norm_source(data, stack)
@@ -2224,77 +2582,101 @@ def sorted_fibers(data, idxs, mode, ordering, tempdir, profile=False, dims=None)
             with sparse_norm_block(data, data_source, start, stop) as block:
                 values = np.array(block, dtype=np.float64, order='C', copy=True)
                 del block
-        return write_sorted_fiber_run(values, coords, mode_col, other_cols, record_type, path, buffer_bytes)
+        return write_sorted_fiber_run(values, coords, mode_col, other_cols, record_type, destination, buffer_bytes)
 
-    if profile:
-        t0 = time.time()
-        print(f"    External fiber sort: {n_runs} runs | {workers} workers | {chunk_size:,} entries per run | "
-              f"auxiliary memory budget: {memory_budget / 2**30:.3f} GiB | "
-              f"{record_type.itemsize} bytes per record", flush=True)
-
-    # Preserve the order of the runs regardless of worker completion order.
-    # This also preserves the original stable ordering of equal fiber keys.
+    t0 = time.time()
+    # Preserve the order of the runs regardless of worker completion order. This also preserves the original stable 
+    # ordering of equal fiber keys.
     if workers == 1:
-        paths = [create_run(i) for i in range(n_runs)]
+        runs = [create_run(i) for i in range(n_runs)]
     else:
         with _ThreadPoolExecutor(max_workers=workers) as executor:
-            paths = list(executor.map(create_run, range(n_runs)))
+            runs = list(executor.map(create_run, range(n_runs)))
 
     if profile:
-        print(f"    External fiber runs: {time.time()-t0:.3f} seconds", flush=True)
-        t0 = time.time()
-
+        print(f"    [profile] External fiber runs: {time.time()-t0:.3f} seconds", flush=True)
+    t0 = time.time()
     round_index = 0
-    while len(paths) > 1:
-        fan_in, buffer_bytes = fiber_merge_plan(len(paths), record_type)
+    while len(runs) > 1:
+        fan_in, buffer_bytes = fiber_merge_plan(len(runs), record_type)
         if profile:
-            print(f"    External fiber merge round {round_index+1}: {len(paths)} runs | "
+            print(f"    [profile] External fiber merge round {round_index+1}: {len(runs)} runs | "
                   f"fan-in: {fan_in} | buffers: {buffer_bytes / 2**20:.2f} MiB each | "
-                  f"buffer budget: {(fan_in+1)*buffer_bytes / 2**20:.2f} MiB", flush=True)
-        new_paths = []
-        for start in range(0, len(paths), fan_in):
-            sources = paths[start:start+fan_in]
+                  f"buffer budget: {fiber_merge_workspace(fan_in, buffer_bytes) / 2**20:.2f} MiB | "
+                  f"compression workers: up to {fiber_merge_compression_workers(buffer_bytes)}", flush=True)
+        new_runs = []
+        for start in range(0, len(runs), fan_in):
+            sources = runs[start:start+fan_in]
             if len(sources) == 1:
-                new_paths.append(sources[0])
+                new_runs.append(sources[0])
                 continue
-            dst = os.path.join(tempdir, 'merge_{}_{}.npy'.format(round_index, start))
-            merge_sorted_fibers(sources, dst, record_type, buffer_bytes)
+            destination = os.path.join(tempdir, 'merge_{}_{}.npy.zst'.format(round_index, start))
+            if len(runs) <= fan_in:
+                destination = fiber_destination(destination, len(data), record_type)
+            result = merge_sorted_fibers(sources, destination, record_type, buffer_bytes, profile)
+            # Only remove input files after their output has been closed successfully.
+            for source in sources:
+                os.remove(source.path)
+            new_runs.append(result)
 
-            for path in sources:
-                os.remove(path)
-            new_paths.append(dst)
-
-        paths = new_paths
+        runs = new_runs
         round_index += 1
 
+    result = runs[0]
+    # A single compressed run may now fit in RAM after its sorting workspace has been released. Read it in bounded 
+    # windows only if the final array fits.
+    if round_index == 0 and isinstance(result, CompressedFiberRecords):
+        destination = fiber_destination(result.path, len(result), record_type)
+        if isinstance(destination, np.ndarray):
+            with ExitStack() as stack:
+                source = fiber_source(result, stack)
+                capacity = max(1, _FIBER_ZSTD_FRAME_BYTES//record_type.itemsize)
+                for start in range(0, len(result), capacity):
+                    stop = min(len(result), start+capacity)
+                    with fiber_block(result, source, start, stop) as block:
+                        destination[start:stop] = block
+                        del block
+            os.remove(result.path)
+            destination.flags.writeable = False
+            result = destination
+
     if profile:
-        print(f"    External fiber merge: {time.time()-t0:.3f} seconds | {round_index} rounds", flush=True)
+        print(f"    [profile] External fiber merge: {time.time()-t0:.3f} seconds | {round_index} rounds", flush=True)
+        if isinstance(result, CompressedFiberRecords):
+            size = os.path.getsize(result.path)
+            print(f"    [profile] Sorted fibers: disk (Zstd level 1) | {size/1e9:.3f} GB / "
+                  f"{result.nbytes/1e9:.3f} GB | Ratio: {result.nbytes/max(size, 1):.2f}x", flush=True)
+        else:
+            print(f"    [profile] Sorted fibers: RAM | {result.nbytes/1e9:.3f} GB", flush=True)
+    return result
 
-    try:
-        return np.load(paths[0], mmap_mode='r')
-    except:
-        time.sleep(0.1)
-        return np.load(paths[0], mmap_mode='r')
 
-
-def sorted_fibers_in_memory(data, idxs, mode, ordering):
+def sorted_fibers_in_memory(data, idxs, mode, ordering, profile=False):
     """
     Sort sparse entries by fiber keys directly in RAM.
 
-    Inputs
-    ------
-    data, idxs: arrays
+    Parameters
+    ----------
+    data, idxs : arrays
         Sparse tensor values and zero-based coordinates.
-    mode: int
+
+    mode : int
         Logical mode whose fibers will be grouped.
-    ordering: sequence of ints
+
+    ordering : sequence of ints
         Physical index column corresponding to each logical mode.
 
-    Outputs
+    profile : bool
+        If True, print execution time and memory usage.
+
+    Returns
     -------
-    records: structured array
+    records : structured array
         Sorted entries with key (other modes), row and value fields.
     """
+
+    if profile:
+        t0 = time.time()
 
     L = len(ordering)
     mode_col = int(ordering[mode])
@@ -2305,8 +2687,14 @@ def sorted_fibers_in_memory(data, idxs, mode, ordering):
     records['row'] = idxs[:, mode_col]
     records['value'] = data
     order = np.lexsort(tuple(records['key'][:, k] for k in range(L-2, -1, -1)))
+    result = records[order]
 
-    return records[order]
+    if profile:
+        print(f"    [profile] In-memory fiber sort: {time.time()-t0:.3f} seconds | "
+              f"{result.nbytes/1e9:.3f} GB | "
+              f"RAM: {psutil.Process().memory_info().rss/2**30:.3f} GiB", flush=True)
+
+    return result
 
 
 @njit
@@ -2314,16 +2702,17 @@ def active_fiber_rows(records, dim):
     """
     Identify rows containing nonzero entries in the unfolding.
 
-    Inputs
-    ------
-    records: structured array or memmap
+    Parameters
+    ----------
+    records : structured array or memmap
         Sparse entries sorted by fiber keys.
-    dim: int
+
+    dim : int
         Number of rows in the unfolding.
 
-    Outputs
+    Returns
     -------
-    active: 1-D bool array
+    active : 1-D bool array
         Mask of rows containing at least one stored entry.
     """
 
@@ -2342,16 +2731,18 @@ def mark_active_fiber_rows(records, active):
 
 def active_fiber_rows_out_of_core(records, dim, block_size=1000000):
     """
-    Identify active rows without touching the original full file mapping.
+    Identify active rows through bounded windows of RAM or compressed disk records.
     """
 
     active = np.zeros(dim, dtype=np.bool_)
-    block_size = min(block_size, max(1, (32*1024**2)//records.dtype.itemsize))
+    budget = max(records.dtype.itemsize, min(32*1024**2, int(psutil.virtual_memory().available*0.1))
+                 - fiber_reader_workspace(records))
+    block_size = min(block_size, max(1, budget//records.dtype.itemsize))
     with ExitStack() as stack:
-        source = sparse_norm_source(records, stack)
+        source = fiber_source(records, stack)
         for start in range(0, len(records), block_size):
             stop = min(len(records), start+block_size)
-            with sparse_norm_block(records, source, start, stop) as block:
+            with fiber_block(records, source, start, stop) as block:
                 mark_active_fiber_rows(block, active)
                 del block
     return active
@@ -2361,23 +2752,24 @@ def active_fiber_rows_out_of_core(records, dim, block_size=1000000):
 def gram_active_matmat(records, row_map, X):
     """
     Multiply the implicit Gram matrix of an unfolding by a dense matrix.
-
     Large problems are processed in parallel over disjoint blocks of columns of X. Each thread accumulates its
     corresponding columns of Y independently, avoiding race conditions and replication of the dense matrices.
     Small problems use the serial implementation to avoid parallelization overhead.
 
-    Inputs
-    ------
-    records: structured array or memmap
+    Parameters
+    ----------
+    records : structured array or memmap
         Sparse entries sorted by the coordinates of the other tensor modes.
-    row_map: 1-D integer array
+
+    row_map : 1-D integer array
         Map from original unfolding rows to consecutive active-row indices.
-    X: float 2-D array
+
+    X : float 2-D array
         Matrix with one row per active unfolding row.
 
-    Outputs
+    Returns
     -------
-    Y: float 2-D array
+    Y : float 2-D array
         Product of the active Gram matrix and X, computed over the fibers
         without explicitly forming the Gram matrix or the unfolding.
     """
@@ -2430,18 +2822,20 @@ def gram_active_matmat_serial(records, row_map, X):
     """
     Multiply the implicit Gram matrix of an unfolding by a dense matrix.
 
-    Inputs
-    ------
-    records: structured array or memmap
+    Parameters
+    ----------
+    records : structured array or memmap
         Sparse entries sorted by the coordinates of the other tensor modes.
-    row_map: 1-D integer array
+
+    row_map : 1-D integer array
         Map from original unfolding rows to consecutive active-row indices.
-    X: float 2-D array
+
+    X : float 2-D array
         Matrix with one row per active unfolding row.
 
-    Outputs
+    Returns
     -------
-    Y: float 2-D array
+    Y : float 2-D array
         Product of the active Gram matrix and X, computed over the fibers
         without explicitly forming the Gram matrix or the unfolding.
     """
@@ -2482,7 +2876,7 @@ def gram_active_matmat_csr(records, row_map, X):
     is used for small problems or when the estimated workspace budget is insufficient.
     """
 
-    if isinstance(records, np.memmap):
+    if isinstance(records, (np.memmap, CompressedFiberRecords)):
         return gram_active_matmat_out_of_core(records, row_map, X)
 
     nrows, width = X.shape
@@ -2662,7 +3056,10 @@ def same_fiber_key(a, b):
 
 @njit(nogil=True)
 def fiber_prefix_length(records, key):
-    """Length of the initial run of a given key in a sorted block."""
+    """
+    Length of the initial run of a given key in a sorted block.
+    """
+
     lo, hi = 0, len(records)
     while lo < hi:
         mid = (lo+hi)//2
@@ -2675,7 +3072,10 @@ def fiber_prefix_length(records, key):
 
 @njit(nogil=True)
 def complete_fiber_prefix(records):
-    """Exclude the fiber containing the final (lookahead) record."""
+    """
+    Exclude the fiber containing the final (lookahead) record.
+    """
+
     key = records[-1]['key']
     lo, hi = 0, len(records)
     while lo < hi:
@@ -2689,7 +3089,10 @@ def complete_fiber_prefix(records):
 
 @njit(nogil=True, parallel=True)
 def gram_accumulate_columns(records, row_map, X, Y, workers):
-    """Accumulate complete fibers into one shared output, partitioned by columns."""
+    """
+    Accumulate complete fibers into one shared output, partitioned by columns.
+    """
+
     width = X.shape[1]
     block_size = (width+workers-1)//workers
     for t in prange(workers):
@@ -2717,7 +3120,10 @@ def gram_accumulate_columns(records, row_map, X, Y, workers):
 
 @njit(nogil=True)
 def gram_accumulate_serial(records, row_map, X, Y):
-    """Accumulate complete fibers into an existing output without a second Y."""
+    """
+    Accumulate complete fibers into an existing output without a second Y.
+    """
+
     projection = np.empty(X.shape[1], dtype=np.float64)
     start = 0
     for end in range(1, len(records)+1):
@@ -2738,7 +3144,10 @@ def gram_accumulate_serial(records, row_map, X, Y):
 
 @njit(nogil=True)
 def gram_block_structure(records, row_map, nrows, nf):
-    """Build both traversal orders directly from sorted fibers, without COO copies."""
+    """
+    Build both traversal orders directly from sorted fibers, without COO copies.
+    """
+
     n = len(records)
     rows = np.empty(n, dtype=np.int64)
     fibers = np.empty(n, dtype=np.int32)
@@ -2746,6 +3155,7 @@ def gram_block_structure(records, row_map, nrows, nf):
     rptr = np.zeros(nrows+1, dtype=np.int64)
     f = 0
     fptr[0] = 0
+
     for j in range(n):
         if j > 0 and not same_fiber_key(records[j]['key'], records[j-1]['key']):
             f += 1
@@ -2755,19 +3165,26 @@ def gram_block_structure(records, row_map, nrows, nf):
         fibers[j] = f
         rptr[row+1] += 1
     fptr[nf] = n
+
     active = np.empty(min(n, nrows), dtype=np.int64)
     na = 0
+    offset = 0
+
     for r in range(nrows):
-        if rptr[r+1] != 0:
+        count = rptr[r+1]
+        if count != 0:
             active[na] = r
             na += 1
-        rptr[r+1] += rptr[r]
-    cursor = rptr[:-1].copy()
+        rptr[r+1] = offset
+        offset += count
+
     positions = np.empty(n, dtype=np.int32)
+
     for j in range(n):
-        r = rows[j]
-        positions[cursor[r]] = j
-        cursor[r] += 1
+        r = rows[j]+1
+        positions[rptr[r]] = j
+        rptr[r] += 1
+
     return rows, fibers, fptr, rptr, active[:na], positions
 
 
@@ -2811,13 +3228,15 @@ def gram_long_fiber_backward(records, row_map, Y, projection):
 
 
 def gram_stream_long_fiber(records, source, start, block_size, row_map, X, Y, key):
-    """Process a fiber larger than the mapping window in two bounded passes."""
+    """
+    Process a fiber larger than the input window in two bounded passes.
+    """
     
     projection = np.zeros(X.shape[1], dtype=np.float64)
     end = start
     while end < len(records):
         stop = min(len(records), end+block_size)
-        with sparse_norm_block(records, source, end, stop) as block:
+        with fiber_block(records, source, end, stop) as block:
             count = fiber_prefix_length(block, key)
             gram_long_fiber_forward(block[:count], row_map, X, projection)
             del block
@@ -2825,7 +3244,7 @@ def gram_stream_long_fiber(records, source, start, block_size, row_map, X, Y, ke
         if end < stop:
             break
     for pos in range(start, end, block_size):
-        with sparse_norm_block(records, source, pos, min(end, pos+block_size)) as block:
+        with fiber_block(records, source, pos, min(end, pos+block_size)) as block:
             gram_long_fiber_backward(block, row_map, Y, projection)
             del block
     return end
@@ -2833,25 +3252,27 @@ def gram_stream_long_fiber(records, source, start, block_size, row_map, X, Y, ke
 
 def gram_active_matmat_out_of_core(records, row_map, X, block_size=1000000):
     """
-    Multiply the implicit Gram matrix by X without accumulating resident file pages. Process complete fibers in 
-    independent mapping windows. Oversized fibers use two bounded passes. Parallel forward and backward products share 
-    X and Y.
+    Multiply the implicit Gram matrix by X using bounded windows of RAM, compressed disk records or legacy memmaps.
+    Oversized fibers use two bounded passes to preserve all cross terms. Parallel forward and backward products share X
+    and Y.
     """
 
     nrows, width = X.shape
     workers = get_num_threads()
     
-    # Allow for the dense output before budgeting the sparse workspace. The
-    # mapping window is also part of the working set, not an extra unlimited cache.
+    # Allow for the dense output before budgeting the sparse workspace. The mapping window is also part of the working 
+    # set, not an extra unlimited cache.
     available = max(0, psutil.virtual_memory().available - 8*nrows*width)
-    budget = min(256*1024**2, int(available*0.1))
+    budget = min(256*1024**2, int(available*0.1)) - fiber_reader_workspace(records)
+    if budget < 0:
+        raise MemoryError('Insufficient memory for the compressed fiber reader.')
     block_size = min(block_size, max(1, (budget//4)//records.dtype.itemsize))
     csr_budget = budget - (block_size+1)*records.dtype.itemsize - 24*(nrows+1)
     max_entries = min(block_size, max(0, csr_budget//64))
-
     max_fibers = min(65536, max_entries, max(0, (csr_budget-32*max_entries)//(8*width+16)))
-    # Narrow products are often faster with a direct single pass: the
-    # row/fiber indexing overhead of the parallel path can dominate.
+    
+    # Narrow products are often faster with a direct single pass: the row/fiber indexing overhead of the parallel path 
+    # can dominate.
     use_csr = (workers > 1 and width >= 24 and max_entries >= 4096 and max_fibers >= 64
                and min(max_entries, len(records))*width >= 1000000)
     Y = np.zeros(X.shape, dtype=np.float64)
@@ -2859,11 +3280,11 @@ def gram_active_matmat_out_of_core(records, row_map, X, block_size=1000000):
     if len(records) == 0:
         return Y
     with ExitStack() as stack:
-        source = sparse_norm_source(records, stack)
+        source = fiber_source(records, stack)
         start = 0
         while start < len(records):
             stop = min(len(records), start+block_size)
-            with sparse_norm_block(records, source, start, min(len(records), stop+1)) as window:
+            with fiber_block(records, source, start, min(len(records), stop+1)) as window:
                 count = len(window) if stop == len(records) else complete_fiber_prefix(window)
                 if count == 0:
                     key = window[0]['key'].copy()

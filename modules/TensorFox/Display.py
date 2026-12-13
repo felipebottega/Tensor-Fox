@@ -1,7 +1,7 @@
 """
- Display Module
- ==============
- This module contains function centered in computing and displaying general information about tensors and tensor spaces. 
+Display Module
+==============
+This module contains function centered in computing and displaying general information about tensors and tensor spaces.
 """
 
 # Python modules
@@ -24,7 +24,7 @@ import TensorFox.TensorFox as tfx
 
 def showtens(T):
     """
-    Let T = T_(i,j,k) be a tensor in coordinates. It is usual to consider that i is the row coordinate, j is the column 
+    Let T = T_(i,j,k) be a tensor in coordinates. It is usual to consider that i is the row coordinate, j is the column
     coordinate and k is the section coordinate. But if we just run the command print(T) we will see that numpy considers
     i as the slice coordinate, j the row coordinate and k the column coordinate. This is not the usual way to consider
     tensors, and if we want to print T section by section (i.e., each frontal slice separately), this function does the
@@ -100,7 +100,7 @@ def infotens(T):
     print('Computing multilinear rank...')
     print('------------------------------------')
     S, U, UT, sigmas, rel_error = cmpr.mlsvd(T, Tsize, R_gen, options)
-    print('multirank(T) =', S.shape)
+    print('Estimated multirank(T) =', S.shape)
     print('|T - (U_1, ..., U_' + str(L) + ')*S|/|T| =', rel_error)
     print()
     
@@ -118,21 +118,26 @@ def rank1_plot(X, Y, Z, m, n, R, k=0, num_rows=5, num_cols=5, greys=True, rgb=Fa
     also saves the image in a file.
     Warning: this functions uses a lot of memory.
 
-    Inputs
-    ------
-    X, Y, Z: 2-D arrays
+    Parameters
+    ----------
+    X, Y, Z : 2-D arrays
         Their are the CPD of some third order tensor.
-    m, n, R: int
-    k: int
+
+    m, n, R : int
+
+    k : int
         Slice we want to visualize.
-    num_rows, num_cols: int
-        The dimensions of the grid of subplots. We recommend using squares grids in order to maximize the size of each 
+
+    num_rows, num_cols : int
+        The dimensions of the grid of subplots. We recommend using squares grids in order to maximize the size of each
         subplot. Some blank squares may be left at the end.
-    greys: bool
+
+    greys : bool
         If True (default), it will show all slices in gray scale. Otherwise it will show the RGB evolution of the
         slices.
         In this case the parameter 'rgb' should be set to True.
-    rgb: bool
+
+    rgb : bool
         If True, it will show all the RGB evolution of the slices. Default is rgb=False.
     """
 
@@ -173,18 +178,22 @@ def rank_progress(X, Y, Z, m, n, R, k=0, greys=True, rgb=False):
     red rank one terms, then it will add the green rank one terms and then the blue rank one terms. This ordering may
     cause some distortions on the final image.
 
-    Inputs
-    ------
-    X, Y, Z: 2-D arrays
+    Parameters
+    ----------
+    X, Y, Z : 2-D arrays
         Their are the CPD of some third order tensor.
-    m, n, p, R: int
-    k: int
+
+    m, n, p, R : int
+
+    k : int
         Slice we want to visualize.
-    greys: bool
+
+    greys : bool
         If True (default), it will show all slices in gray scale. Otherwise it will show the RGB evolution of the
         slices. In this case the parameter 'rgb' should be set to True.
-    rgb: bool
-        If True, it will show all the RGB evolution of the slices. False is default.    
+
+    rgb : bool
+        If True, it will show all the RGB evolution of the slices. False is default.
     """
     
     if greys:
@@ -237,11 +246,16 @@ def adjust(S, m, n, p):
 def test_tensors(tensors_list, options_list, trials, display):
     """
     Each element in the list 'tensors_list' is a tuple (name, T, R, thr) or (name, T, T_noise, R, thr). We have that
-        - 'name' is any name for the tensor  
-        - ' T is the tensor itself 
-        - R is the rank
-        - thr is a threshold for the relative error to be considered a success if smaller than thr.
-    In the case we are working with noise, then T_noise is the noisy tensor. The CPD will be computed for T_noise but 
+
+    - 'name' is any name for the tensor
+
+    - ' T is the tensor itself
+
+    - R is the rank
+
+    - thr is a threshold for the relative error to be considered a success if smaller than thr.
+
+    In the case we are working with noise, then T_noise is the noisy tensor. The CPD will be computed for T_noise but
     the error will be computed for T.
     Each element of 'options_list' is a class of options to use in the respective CPD computation of the corresponding
     tensor in 'tensors_list'. More precisely, options_list[i] are the options to used for the COD of tensors_list[i].
@@ -300,8 +314,7 @@ def test_tensors(tensors_list, options_list, trials, display):
                 factors, output = tfx.cpd(T, R, options) 
             else:
                 factors, output = tfx.cpd(T_noise, R, options)
-            T_approx = tfx.cnv.cpd2tens(factors)
-            errors_per_tensor[t] = np.linalg.norm(T - T_approx)/Tsize  
+            errors_per_tensor[t] = tfx.cnv.dense_cpd_error(T, factors)/Tsize  
 
         end = time.time()
         timings[i] = (end - start)/trials

@@ -30,16 +30,17 @@ from TensorFox.Auxiliar import OUT_OF_CORE_CHUNK_SIZE
 def x2cpd(x, factors, eq=True):
     """
     Given the point x (the flattened CPD), this function breaks it in parts to form the factors of the CPD.
-    
-    Inputs
-    ------
-    x: float 1-D array
-    factors: list of 2-D arrays
+
+    Parameters
+    ----------
+    x : float 1-D array
+
+    factors : list of 2-D arrays
         Factors matrices to be updated.
-        
-    Outputs
+
+    Returns
     -------
-    factors: list of 2-D arrays
+    factors : list of 2-D arrays
     """ 
 
     R = factors[0].shape[1]
@@ -62,15 +63,15 @@ def cpd2tens(factors):
     """
     Converts the factor matrices to tensor in coordinate format using a Khatri-Rao product formula.
 
-    Inputs
-    ------
-    factors: list of 2-D arrays
+    Parameters
+    ----------
+    factors : list of 2-D arrays
         The factor matrices.
 
-    Outputs
-    ------
-    T_approx: float L-D array
-        Tensor (factors[0],...,factors[L-1])*I in coordinate format. 
+    Returns
+    -------
+    T_approx : float L-D array
+        Tensor (factors[0],...,factors[L-1])*I in coordinate format.
     """
 
     L = len(factors)
@@ -91,18 +92,20 @@ def cpd2sparsetens(factors, idxs, dims):
     """
     Converts the factor matrices to tensor in sparse coordinate format.
 
-    Inputs
-    ------
-    factors: list of 2-D arrays
+    Parameters
+    ----------
+    factors : list of 2-D arrays
         The factor matrices.
-    idxs: 2-D array
-        For each row idxs[i, :], the program will return the value of T[idxs[i, :]].
-    dims: 1-D array
-        The dimensions of T.        
 
-    Outputs
-    ------
-    T_approx: float 1-D array
+    idxs : 2-D array
+        For each row idxs[i, :], the program will return the value of T[idxs[i, :]].
+
+    dims : 1-D array
+        The dimensions of T.
+
+    Returns
+    -------
+    T_approx : float 1-D array
         The tensor values in sparse coordinate format, following the same order of idxs.
     """
     
@@ -113,25 +116,21 @@ def cpd2sparsetens(factors, idxs, dims):
     if nnz == 0:
         return []
         
-    data_approx_cols = zeros((nnz, R))
-    data_approx_cols = crt.sparse_fastnorm_computations(data_approx_cols, idxs, factors, R, L, nnz)
-    data_approx = np.sum(data_approx_cols, axis=1)
-    
-    return data_approx
+    return crt.sparse_fastnorm_computations(idxs, factors, R, L, nnz)
 
 
 def cpd2unfold1(T1_approx, factors):
     """
     Converts the factor matrices to the first unfolding of the corresponding tensor.
 
-    Inputs
-    ------
-    factors: list of 2-D arrays
+    Parameters
+    ----------
+    factors : list of 2-D arrays
         The factor matrices.
 
-    Outputs
-    ------
-    T1_approx: float 2-D array
+    Returns
+    -------
+    T1_approx : float 2-D array
         First unfolding of T_approx, where T_approx is (factors[0],...,factors[L-1])*I in coordinate format.
     """
 
@@ -159,26 +158,31 @@ def cpd2unfold1(T1_approx, factors):
     return T1_approx
 
 
-def cpd_error(T, factors, block_bytes=None):
+def cpd_error(T, factors, Tsize=None, block_bytes=None):
     """
-    Computes the Frobenius norm of the difference between a tensor T and its CPD approximation. The approximation is 
-    computed in blocks using Khatri-Rao products and matrix multiplications, avoiding the allocation of the entire 
+    Computes the Frobenius norm of the difference between a tensor T and its CPD approximation. The approximation is
+    computed in blocks using Khatri-Rao products and matrix multiplications, avoiding the allocation of the entire
     approximated tensor.
 
-    Inputs
-    ------
-    T: float 2-D array
+    Parameters
+    ----------
+    T : float 2-D array
         First unfolding of T.
-    factors: list of 2-D arrays
+
+    factors : list of 2-D arrays
         The factor matrices.
-    block_bytes: int or None, optional
-        Maximum size in bytes of each block of the approximated tensor, unless a single row exceeds this size. If None 
-        (default), the block size is determined automatically based on the dimensions of the Khatri-Rao products and the 
+
+    Tsize : float
+        Frobenius norm of T.
+
+    block_bytes : int or None, optional
+        Maximum size in bytes of each block of the approximated tensor, unless a single row exceeds this size. If None
+        (default), the block size is determined automatically based on the dimensions of the Khatri-Rao products and the
         number of Numba threads. The automatic selection ranges from 16 MiB to 128 MiB.
 
-    Outputs
+    Returns
     -------
-    error: float
+    error : float
         Frobenius norm of the difference between T and (factors[0],...,factors[L-1])*I.
     """
 
@@ -215,6 +219,23 @@ def cpd_error(T, factors, block_bytes=None):
     # Reshape the unfolding to match the dimensions of A @ B.T.
     T = T.reshape(A.shape[0], B.shape[0])
 
+    # Compute the residual using the norm identity when numerical cancellation is not significant.
+    if Tsize is not None and T.dtype == A.dtype == B.dtype == np.float64:
+        G = np.ones((R, R))
+
+        for W in fs:
+            G *= W.T @ W
+
+        model_norm_sq = np.sum(G)
+        inner_product = np.einsum('ij,ij->', A, T @ B)
+        error_sq = Tsize**2 + model_norm_sq - 2*inner_product
+
+        # Estimate the scale of the terms involved in the subtraction.
+        scale = (Tsize + np.sum(np.sqrt(G.diagonal())))**2
+
+        if np.isfinite(error_sq) and error_sq > 1e-6 * scale:
+            return np.sqrt(error_sq)
+
     # Allocate a reusable buffer containing at least one row.
     rows = max(1, min(A.shape[0], block_bytes//row_bytes))
     buffer = np.empty((rows, B.shape[0]), dtype=dtype)
@@ -232,7 +253,7 @@ def cpd_error(T, factors, block_bytes=None):
 
 def dense_cpd_error(T, factors):
     """
-    Computes the Frobenius norm of the difference between T and its CPD approximation, avoiding copies of contiguous 
+    Computes the Frobenius norm of the difference between T and its CPD approximation, avoiding copies of contiguous
     tensors.
     """
     
@@ -253,19 +274,21 @@ def sparse2dense(data, idxs, dims):
     """
     Given the variables defining a sparse tensor, this function computes its dense representation.
 
-    Inputs
-    ------
-    data: float 1-D arrays
+    Parameters
+    ----------
+    data : float 1-D arrays
         data[i] is the nonzero value of the tensor at index idxs[i, :].
-    idxs: int 2-D array
+
+    idxs : int 2-D array
         Let nnz be the number of nonzero entries of the tensor. Then idxs is an array
         of shape (nnz, L) such that idxs[i, :] is the index of the i-th nonzero entry.
-    dims: list or tuple
+
+    dims : list or tuple
         The dimensions (shape) of the tensor.
 
-    Outputs
+    Returns
     -------
-    T_dense: L-D array
+    T_dense : L-D array
         Dense representation of the tensor.
     """
 
@@ -281,20 +304,22 @@ def sparse2dense(data, idxs, dims):
 def dense2sparse(T):
     """
     Given a dense tensor, this function computes its sparse representation.
-    
-    Inputs
-    -------
-    T_dense: L-D array
+
+    Parameters
+    ----------
+    T_dense : L-D array
         Dense representation of the tensor.
 
-    Outputs
-    ------
-    data: float 1-D arrays
+    Returns
+    -------
+    data : float 1-D arrays
         data[i] is the nonzero value of the tensor at index idxs[i, :].
-    idxs: int 2-D array
+
+    idxs : int 2-D array
         Let nnz be the number of nonzero entries of the tensor. Then idxs is an array
         of shape (nnz, L) such that idxs[i, :] is the index of the i-th nonzero entry.
-    dims: list or tuple
+
+    dims : list or tuple
         The dimensions (shape) of the tensor.
     """
     
@@ -313,16 +338,16 @@ def dense2sparse(T):
 
 def unfold(T, mode):
     """
-    Computes any unfolding of a tensor up to order L = 12. 
-    
-    Inputs
-    ------
-    T: float L-D array
-       The mode we are interested in. Note that 1 <= mode <= L.
-        
-    Outputs
+    Computes any unfolding of a tensor up to order L = 12.
+
+    Parameters
+    ----------
+    T : float L-D array
+        The mode we are interested in. Note that 1 <= mode <= L.
+
+    Returns
     -------
-    Tl: 2-D array with Fortran order
+    Tl : 2-D array with Fortran order
         The requested unfolding of T.
     """
  
@@ -337,16 +362,16 @@ def unfold(T, mode):
 
 def unfold_C(T, mode):
     """
-    Computes any unfolding of a tensor up to order L = 12. 
-    
-    Inputs
-    ------
-    T: float L-D array
-       The mode we are interested in. Note that 1 <= mode <= L.
-        
-    Outputs
+    Computes any unfolding of a tensor up to order L = 12.
+
+    Parameters
+    ----------
+    T : float L-D array
+        The mode we are interested in. Note that 1 <= mode <= L.
+
+    Returns
     -------
-    Tl: 2-D array with C order
+    Tl : 2-D array with C order
         The requested unfolding of T.
     """
  
@@ -361,23 +386,26 @@ def unfold_C(T, mode):
 
 def sparse_unfold(data, idxs, dims, mode):
     """
-    Computes any unfolding of a sparse L-th order tensor. 
-    
-    Inputs
-    ------
-    data: float 1-D arrays
+    Computes any unfolding of a sparse L-th order tensor.
+
+    Parameters
+    ----------
+    data : float 1-D arrays
         data[i] is the nonzero value of the tensor at index idxs[i, :].
-    idxs: int 2-D array 
+
+    idxs : int 2-D array
         Let nnz be the number of nonzero entries of the tensor. Then idxs is an array
         of shape (nnz, L) such that idxs[i, :] is the index of the i-th nonzero entry.
-    dims: list or tuple
+
+    dims : list or tuple
         The dimensions (shape) of the tensor.
-    mode: int
+
+    mode : int
         The mode we are interested in. Note that 1 <= mode <= L.
-        
-    Outputs
+
+    Returns
     -------
-    Tl: csr matrix
+    Tl : csr matrix
         Sparse representation (in compressed sparse row format) of the requested unfolding.
     """
     
@@ -408,7 +436,7 @@ def sparse_unfold(data, idxs, dims, mode):
 
 def foldback(Tl, dims, mode):
     """
-    Computes the tensor with dimension dims given an unfolding with its mode. 
+    Computes the tensor with dimension dims given an unfolding with its mode.
     """
 
     dims = tuple(dims)
@@ -419,9 +447,9 @@ def foldback(Tl, dims, mode):
 
 
 def normalize(factors):
-    """ 
-    Normalize the columns of the factors to have unit column norm and scale Lambda accordingly. This function returns 
-    Lambda and the normalized factors. 
+    """
+    Normalize the columns of the factors to have unit column norm and scale Lambda accordingly. This function returns
+    Lambda and the normalized factors.
     """
 
     R = factors[0].shape[1]
@@ -445,7 +473,7 @@ def normalize(factors):
 def denormalize(Lambda, factors):
     """
     By undoing the normalization of the factors this function makes it unnecessary the use of the diagonal tensor
-    Lambda. 
+    Lambda.
     """
 
     R = Lambda.size
@@ -462,19 +490,22 @@ def denormalize(Lambda, factors):
 
 
 def equalize(factors, R):
-    """ 
-    Let W[0], ..., W[L-1] = factors. After a Gauss-Newton iteration we have an approximated CPD with factors 
-    W[0]_r ⊗ ... ⊗ W[L-1]_r. They may have very different magnitudes and this can have effect on the convergence 
-    rate. To improve this we try to equalize their magnitudes by introducing scalars a_0, ..., a_{L-1} such that 
-    W[0]_r ⊗ ... ⊗ W[L-1]_r = (a_0*W[0]_r) ⊗ ... ⊗ (a_{L-1}*W[L-1]_r) and |a_0*W[0]_r| = ... = |a_{L-1}*W[L-1]_r|. 
+    """
+    Let W[0], ..., W[L-1] = factors. After a Gauss-Newton iteration we have an approximated CPD with factors
+    W[0]_r ⊗ ... ⊗ W[L-1]_r. They may have very different magnitudes and this can have effect on the convergence
+    rate. To improve this we try to equalize their magnitudes by introducing scalars a_0, ..., a_{L-1} such that
+    W[0]_r ⊗ ... ⊗ W[L-1]_r = (a_0*W[0]_r) ⊗ ... ⊗ (a_{L-1}*W[L-1]_r) and :math:`\\|a_0 W[0]_r\\|=\\ldots=\\|a_{L-1}W[L-1]_r\\|`.
     Note that we must have a_0*...*a_{L-1} = 1.
-    
-    To find good values for the a_l's, we can search for critical points of the function 
-    f(a_0,...,a_{L-1}) = sum_{i, j=0...L-1} (|a_i*W[i]_r|-|a_j*W[j]_r|)^2 .
-    Using Lagrange multipliers we find the solution 
-        a_0 = (|W[0]_r|*...*|W[L-1]_r|)^(1/L)/|W[0]_r|,
-        ...
-        a_L = (|W[0]_r|*...*|W[L-1]_r|)^(1/L)/|W[L-1]_r|.
+
+    To find good values for the a_l's, we can search for critical points of the function
+    :math:`f(a_0,\\ldots,a_{L-1})=\\sum_{i,j=0}^{L-1}(\\|a_i W[i]_r\\|-\\|a_j W[j]_r\\|)^2` .
+    Using Lagrange multipliers we find the solution:
+
+    .. math::
+
+       a_0 = \\frac{(\\|W[0]_r\\|\\ldots\\|W[L-1]_r\\|)^{1/L}}{\\|W[0]_r\\|},\\quad \\ldots,\\quad
+       a_{L-1} = \\frac{(\\|W[0]_r\\|\\ldots\\|W[L-1]_r\\|)^{1/L}}{\\|W[L-1]_r\\|}.
+
     We can see that this solution satisfy the conditions mentioned.
     """
     
@@ -518,16 +549,18 @@ def transform(factors, symm, factors_norm):
     factor matrices.
     The parameter factors_norm forces the factor matrices to always have the same prescribed norm, which is the value
     factors_norm.
-    
-    Inputs
-    ------
-    factors: list of 2D arrays
-    symm: bool
-    factors_norm: float
-        
-    Outputs
+
+    Parameters
+    ----------
+    factors : list of 2D arrays
+
+    symm : bool
+
+    factors_norm : float
+
+    Returns
     -------
-    factors: list of 2D arrays
+    factors : list of 2D arrays
     """ 
 
     L = len(factors)
@@ -601,20 +634,23 @@ def sparse_text_rows(filename, width, kind, dims=None):
     """
     Read numerical rows from a sparse tensor text file without buffering the whole file.
 
-    Inputs
-    ------
-    filename: str or path-like
+    Parameters
+    ----------
+    filename : str or path-like
         Source text file, with any filename extension.
-    width: int
+
+    width : int
         Expected number of whitespace-separated numbers per nonempty line.
-    kind: str
+
+    kind : str
         Either 'data' (floating-point values) or 'idxs' (integer coordinates).
-    dims: 1-D integer array or None
+
+    dims : 1-D integer array or None
         Tensor dimensions used to validate coordinate bounds.
 
-    Outputs
+    Returns
     -------
-    row: tuple
+    row : tuple
         Parsed numerical values in one line.
     """
 
@@ -647,20 +683,23 @@ def load_sparse_file(filename, kind, dims, directory):
     """
     Open a sparse NumPy file by mmap, or convert text rows into a temporary mmap.
 
-    Inputs
-    ------
-    filename: str or path-like
+    Parameters
+    ----------
+    filename : str or path-like
         Path to a NumPy .npy file or a whitespace-delimited text file of any extension.
-    kind: str
+
+    kind : str
         'data' for one floating-point number per row, 'idxs' for L integer indices.
-    dims: 1-D array
+
+    dims : 1-D array
         Tensor dimensions used to validate text coordinates.
-    directory: str
+
+    directory : str
         Directory used for temporary binary files.
 
-    Outputs
+    Returns
     -------
-    values: NumPy memmap
+    values : NumPy memmap
         Disk-backed 1-D data values or 2-D coordinate array.
     """
 
@@ -696,14 +735,14 @@ def load_sparse_dims(dims):
     """
     Read tensor dimensions from an array or a NumPy/text file.
 
-    Inputs
-    ------
-    dims: array-like or str or path-like
+    Parameters
+    ----------
+    dims : array-like or str or path-like
         Positive integer dimensions, or a .npy/text file containing them.
 
-    Outputs
+    Returns
     -------
-    dims: 1-D integer array
+    dims : 1-D integer array
         Validated tensor dimensions.
     """
 
@@ -726,9 +765,9 @@ def load_sparse_files(T, directory):
     """
     Open a sparse tensor in [data, idxs, dims] format without loading its entries into RAM.
 
-    Inputs
-    ------
-    T: list [data, idxs, dims]
+    Parameters
+    ----------
+    T : list [data, idxs, dims]
         data and idxs can each be an existing NumPy array/memmap or a path to a
         NumPy .npy file or a plain text file of ANY extension (.txt, .dat, etc.).
         Text data files contain one finite floating-point value per nonempty line;
@@ -739,14 +778,15 @@ def load_sparse_files(T, directory):
         a .npy file or text file with L whitespace-separated integer dimensions.
         Text inputs are converted internally into temporary .npy memmaps;
         .npy inputs are opened directly with mmap_mode='r'.
-    directory: str
+
+    directory : str
         Writable temporary directory for converted text data and indices. Must
         have enough disk space for their binary copies. Temporary files are
         removed by the caller after the decomposition.
 
-    Outputs
+    Returns
     -------
-    sparse_tensor: list
+    sparse_tensor : list
         [data_memmap, idxs_memmap, dims] ready for out-of-core MLSVD.
     """
 
@@ -766,20 +806,23 @@ def coordinate_array_block(block, dims, subtract_one):
     """
     Extract and validate data and indices from one coordinate-value array block.
 
-    Inputs
-    ------
-    block: 2-D numeric array
+    Parameters
+    ----------
+    block : 2-D numeric array
         Rows in the form [i_1, ..., i_L, value].
-    dims: 1-D integer array
+
+    dims : 1-D integer array
         Tensor dimensions.
-    subtract_one: bool
+
+    subtract_one : bool
         Whether input coordinates start at one instead of zero.
 
-    Outputs
+    Returns
     -------
-    data: 1-D float64 array
+    data : 1-D float64 array
         Values in the block.
-    idxs: 2-D int64 array
+
+    idxs : 2-D int64 array
         Validated zero-based coordinates.
     """
 
@@ -809,18 +852,20 @@ def coordinate_text_rows(filename, dims, subtract_one):
     """
     Iterate over coordinate-value text rows without storing the file in RAM.
 
-    Inputs
-    ------
-    filename: str or path-like
+    Parameters
+    ----------
+    filename : str or path-like
         Text file of any extension, with L coordinates followed by a value.
-    dims: 1-D integer array
+
+    dims : 1-D integer array
         Tensor dimensions.
-    subtract_one: bool
+
+    subtract_one : bool
         Whether to subtract one from each coordinate.
 
-    Outputs
+    Returns
     -------
-    entry: tuple
+    entry : tuple
         One floating-point value and a tuple of zero-based integer indices.
     """
 
@@ -848,29 +893,31 @@ def load_sparse_coordinate_data(T, directory=None, mmap=True):
     """
     Convert a sparse coordinate-value tensor [data, dims, flag] to [data, idxs, dims].
 
-    Inputs
-    ------
-    T: list [data, dims, flag]
-        data is a 2-D NumPy array of shape (nnz, L+1), or a path to a .npy array of that shape, or a 
+    Parameters
+    ----------
+    T : list [data, dims, flag]
+        data is a 2-D NumPy array of shape (nnz, L+1), or a path to a .npy array of that shape, or a
         whitespace-delimited text file of any extension. Every row contains i_1 ... i_L value (coordinates first,
-        floating-point value last). Blank lines and comments beginning with # are ignored in text files. dims is an 
-        array/list of L positive integers, or the path to a text/.npy file containing those dimensions. flag must be a 
-        boolean: True subtracts 1 from each input coordinate (one-based indexing); False leaves the zero-based 
-        coordinates unchanged. Entries must have unique coordinates, finite values, and valid integer indices. 
-        Input NumPy arrays remain in RAM, .npy/text files are processed in fixed-size blocks and converted to 
+        floating-point value last). Blank lines and comments beginning with # are ignored in text files. dims is an
+        array/list of L positive integers, or the path to a text/.npy file containing those dimensions. flag must be a
+        boolean: True subtracts 1 from each input coordinate (one-based indexing); False leaves the zero-based
+        coordinates unchanged. Entries must have unique coordinates, finite values, and valid integer indices.
+        Input NumPy arrays remain in RAM, .npy/text files are processed in fixed-size blocks and converted to
         disk-backed arrays.
-    directory: str or None
+
+    directory : str or None
         Directory where data.npy, idxs.npy and dims.npy are saved when converting file-backed inputs.
         If the directory does not exist, it is created automatically.
-    mmap: bool
-        If True, the converted data and idxs arrays are returned as memory-mapped arrays. If False, they are 
-        loaded into RAM as ordinary NumPy arrays. This parameter does not affect the conversion or the files 
+
+    mmap : bool
+        If True, the converted data and idxs arrays are returned as memory-mapped arrays. If False, they are
+        loaded into RAM as ordinary NumPy arrays. This parameter does not affect the conversion or the files
         saved on disk. Ordinary input arrays always remain in RAM. Default is True.
 
-    Outputs
+    Returns
     -------
-    sparse_tensor: list
-        [data, idxs, dims], with integer zero-based coordinates. For file-backed inputs, data and idxs are 
+    sparse_tensor : list
+        [data, idxs, dims], with integer zero-based coordinates. For file-backed inputs, data and idxs are
         either memory-mapped arrays or ordinary NumPy arrays, depending on mmap.
     """
 
@@ -975,38 +1022,47 @@ def load_sparse_coordinate_data(T, directory=None, mmap=True):
 
 def sample_sparse_tensor(source_file, output_file, n_lines, seed=42, total_lines=None, threads=None, filter_comments=False, numpy_chunk_size=100_000, one_based=False, int_type=np.int32, save_text=False):
     """
-    Samples exactly n_lines approximately equally spaced entries from a sparse tensor, with small random deviations. The 
-    source file is read sequentially and may be compressed with GZIP. The sampled entries are saved as memory-mapped 
+    Samples exactly n_lines approximately equally spaced entries from a sparse tensor, with small random deviations. The
+    source file is read sequentially and may be compressed with GZIP. The sampled entries are saved as memory-mapped
     NumPy arrays and, optionally, as a text file.
 
-    Inputs
-    ------
-    source_file: string or Path
+    Parameters
+    ----------
+    source_file : string or Path
         Path to the original sparse tensor file.
-    output_file: string or Path
+
+    output_file : string or Path
         Path to the sampled text file. Also determines the names of the NumPy files.
-    n_lines: integer
+
+    n_lines : integer
         Number of entries to sample. If equal to total_lines, all entries are selected.
-    seed: integer
+
+    seed : integer
         Seed for the random number generator.
-    total_lines: integer or None
+
+    total_lines : integer or None
         Number of entries in the original tensor. If None, the entries are counted before sampling.
-    threads: integer or None
+
+    threads : integer or None
         Number of threads used for parallel GZIP decompression via rapidgzip.
         If None, all available logical processors are used.
-    filter_comments: boolean
+
+    filter_comments : boolean
         If True, comments and empty lines are ignored.
-    numpy_chunk_size: integer
+
+    numpy_chunk_size : integer
         Number of entries converted to NumPy at a time.
-    one_based: boolean
+
+    one_based : boolean
         If True, the original coordinates are assumed to start at 1.
         The NumPy coordinates always start at 0.
-    int_type: type
+
+    int_type : type
         Integer type used to store the tensor coordinates. Default is np.int32.
-    save_text: boolean
+
+    save_text : boolean
         If True, the sampled tensor is also saved as a text file. Otherwise, the selected
         entries are converted directly to NumPy without creating an intermediate text file.
-
     """
 
     source_file = Path(source_file).resolve()
@@ -1095,26 +1151,32 @@ def selected_entries(source, total, n_lines, rng, filter_comments, progress_step
     """
     Generates the selected tensor entries sequentially without storing the entire sample in memory.
 
-    Inputs
-    ------
-    source: file object
+    Parameters
+    ----------
+    source : file object
         Source of the tensor entries.
-    total: integer
+
+    total : integer
         Total number of entries in the original tensor.
-    n_lines: integer
+
+    n_lines : integer
         Number of entries to sample.
-    rng: Random
+
+    rng : Random
         Random number generator used in the sampling procedure.
-    filter_comments: boolean
+
+    filter_comments : boolean
         If True, comments and empty lines are ignored.
-    progress_step: integer
+
+    progress_step : integer
         Number of selected entries between progress updates.
-    t0: float
+
+    t0 : float
         Starting time of the sampling procedure.
 
-    Outputs
+    Returns
     -------
-    line: bytes
+    line : bytes
         Selected tensor entry, yielded one at a time.
     """
 
@@ -1216,27 +1278,33 @@ def save_sample_numpy(output_file, data_file, idxs_file, n_lines, numpy_chunk_si
     Converts sparse tensor entries to memory-mapped NumPy arrays containing values and coordinates.
     Supports whitespace-separated and comma-separated entries, with the values in the last column.
 
-    Inputs
-    ------
-    output_file: string or Path
+    Parameters
+    ----------
+    output_file : string or Path
         Path to the sparse tensor text file. Ignored if entries is not None.
-    data_file: string or Path
+
+    data_file : string or Path
         Path to the NumPy file containing the tensor values.
-    idxs_file: string or Path
+
+    idxs_file : string or Path
         Path to the NumPy file containing the tensor coordinates.
-    n_lines: integer
+
+    n_lines : integer
         Number of entries to convert.
-    numpy_chunk_size: integer
+
+    numpy_chunk_size : integer
         Number of entries converted at a time.
-    one_based: boolean
+
+    one_based : boolean
         If True, the input coordinates are assumed to start at 1.
         The output coordinates always start at 0.
-    int_type: type
+
+    int_type : type
         Integer type used to store the tensor coordinates. Default is np.int32.
-    entries: iterator or None
+
+    entries : iterator or None
         Iterator supplying the tensor entries as binary lines.
         If None, the entries are read directly from output_file.
-
     """
 
     print("Converting sample to NumPy...")
