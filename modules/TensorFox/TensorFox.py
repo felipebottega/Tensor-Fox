@@ -134,9 +134,9 @@ def cpd(T, R, options=None):
              cpd([data, dims, True], R, options)
 
         - Sparse tensor in a single coordinate-value binary file: same coordinate-value format as above, but data is
-        stored in a NumPy .npy file. The file is automatically converted to the standard sparse format on disk and the
-        out-of-core MLSVD is used. Binary conversion is considerably faster than text conversion. The flag is the same
-        as explained above.
+          stored in a NumPy .npy file. The file is automatically converted to the standard sparse format on disk and the
+          out-of-core MLSVD is used. Binary conversion is considerably faster than text conversion. The flag is the same
+          as explained above.
 
           .. code-block:: python
 
