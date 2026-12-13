@@ -9,3 +9,5 @@ eggs/
 sdist/
 *.egg-info/
 *.egg
+docs/_build/
+docs/api/

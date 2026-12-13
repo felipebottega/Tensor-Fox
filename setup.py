@@ -27,7 +27,8 @@ setup(
           'numba>=0.53.1',
           'IPython>=7.31.1',
           'psutil>=7.0.0',
-          'rapidgzip>=0.16.2'
+          'rapidgzip>=0.16.2',
+          'zstandard>=0.26.0'
       ],
 
 )
