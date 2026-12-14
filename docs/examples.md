@@ -1,4 +1,4 @@
-# Examples and tutorials
+# Examples
 
 **Download runnable Python examples:** {download}`tfx_separable_function.py <scripts/tfx_separable_function.py>` · {download}`tfx_higher_order.py <scripts/tfx_higher_order.py>`
 
@@ -97,22 +97,3 @@ Selected slices of the repository's `tutorial/swimmer.npy` dataset.
 ```
 
 The {doc}`swimmer notebook <tutorials/7-first_problem>` demonstrates loading the 32 × 32 × 256 tensor, fitting a CPD and visualizing the individual rank-one terms.
-
-## Notebooks in the repository
-
-| Tutorial | Topics |
-| --- | --- |
-| {doc}`1: First steps <tutorials/1-first_steps>` | Basic CPD and normalization |
-| {doc}`2: Basic options <tutorials/2-basic_options>` | Display and tolerances |
-| {doc}`3: Intermediate options <tutorials/3-intermediate_options>` | Solver tuning |
-| {doc}`4: Advanced options <tutorials/4-advanced_options>` | Advanced algorithm controls |
-| {doc}`5: Outputs <tutorials/5-outputs>` | Iteration histories and diagnostics |
-| {doc}`6: Statistics and rank <tutorials/6-statistics_and_rank_estimation>` | Multiple starts and rank search |
-| {doc}`7: First problem <tutorials/7-first_problem>` | Swimmer dataset |
-| {doc}`8: MLSVD truncation <tutorials/8-controlling_the_mlsvd_truncation>` | Choosing the core size |
-| {doc}`9: Convenience tools <tutorials/9-convenience_tools>` | Utility functions |
-| {doc}`10: Conditioning <tutorials/10-condition_number>` | Sensitivity of CPDs |
-| {doc}`11: Sparse tensors <tutorials/11-sparse_tensors>` | Coordinate representation |
-| {doc}`12: Sparse tensors on disk <tutorials/12-sparse_tensors_on_disk>` | Memory maps and large datasets |
-
-For current API signatures and defaults, use the [API guide](api_guide.md) and [solver options](options.md) rather than assuming that all notebook cells reflect the latest implementation.

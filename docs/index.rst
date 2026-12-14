@@ -64,8 +64,7 @@ Documentation
    quickstart
 
 .. toctree::
-   :maxdepth: 1
-   :titlesonly:
+   :maxdepth: 3
    :caption: Tutorials
 
    1. First things first <tutorials/1-first_steps>
