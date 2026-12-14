@@ -64,10 +64,22 @@ Documentation
    quickstart
 
 .. toctree::
-   :maxdepth: 2
+   :maxdepth: 1
+   :titlesonly:
    :caption: Tutorials
 
-   tutorials/index
+   1. First things first <tutorials/1-first_steps>
+   2. Basic options <tutorials/2-basic_options>
+   3. Intermediate options <tutorials/3-intermediate_options>
+   4. Advanced options <tutorials/4-advanced_options>
+   5. Outputs <tutorials/5-outputs>
+   6. Statistics and rank estimation <tutorials/6-statistics_and_rank_estimation>
+   7. First problem <tutorials/7-first_problem>
+   8. Controlling the MLSVD truncation <tutorials/8-controlling_the_mlsvd_truncation>
+   9. Convenience Tools <tutorials/9-convenience_tools>
+   10. Condition number for tensors <tutorials/10-condition_number>
+   11. Sparse tensors <tutorials/11-sparse_tensors>
+   12. Sparse tensors on disk <tutorials/12-sparse_tensors_on_disk>
 
 .. toctree::
    :maxdepth: 2
