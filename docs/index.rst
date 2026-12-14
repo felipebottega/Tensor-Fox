@@ -67,7 +67,7 @@ Documentation
    :maxdepth: 3
    :caption: Tutorials
 
-   1. First things first <tutorials/1-first_steps>
+   1. First steps <tutorials/1-first_steps>
    2. Basic options <tutorials/2-basic_options>
    3. Intermediate options <tutorials/3-intermediate_options>
    4. Advanced options <tutorials/4-advanced_options>
