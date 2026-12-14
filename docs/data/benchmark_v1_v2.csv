@@ -1,0 +1,44 @@
+family,tensor,rank,median_error_v1,median_error_v2,median_seconds_v1,median_seconds_v2,speedup
+Third order,Swimmer,50,0.000935,0.000552,1.748,0.621,2.814814814814815
+Third order,Handwritten digits,150,0.08297,0.08224,6.189,3.292,1.880012150668287
+Third order,Matrix multiplication,236,0.4051,0.3929,13.943,11.974,1.164439619174879
+Third order,Swamp c=0.1,15,0.04767,0.05568,1.631,0.848,1.9233490566037736
+Third order,Swamp c=0.5,15,0.1052,0.1083,1.599,0.84,1.9035714285714287
+Third order,Swamp c=0.9,15,0.2421,0.2278,1.692,0.748,2.262032085561497
+Third order,Double bottleneck c=0.1,15,0.2379,0.2379,1.43,0.572,2.5
+Third order,Double bottleneck c=0.5,15,0.2883,0.2201,1.381,0.559,2.470483005366726
+Third order,Double bottleneck c=0.9,15,0.2381,0.2142,1.365,0.59,2.3135593220338984
+Third order,Swamp c=0.1 (clean),15,0.003136,0.001683,1.523,1.175,1.2961702127659573
+Third order,Swamp c=0.5 (clean),15,0.008876,0.004396,1.757,1.055,1.6654028436018957
+Third order,Swamp c=0.9 (clean),15,4.02e-07,4.56e-15,1.562,0.951,1.6424815983175607
+Third order,Double bottleneck c=0.1 (clean),15,0.2365,0.2365,1.381,0.658,2.0987841945288754
+Third order,Double bottleneck c=0.5 (clean),15,0.2189,0.2104,1.385,0.636,2.1776729559748427
+Third order,Double bottleneck c=0.9 (clean),15,0.2501,0.2135,1.373,0.638,2.152037617554859
+dGN · variable dimension,n=10,5,3.36e-15,1.72e-15,1.856,0.174,10.666666666666668
+dGN · variable dimension,n=20,5,2.16e-15,1.94e-15,1.745,0.269,6.4869888475836435
+dGN · variable dimension,n=30,5,1.98e-15,1.91e-15,1.79,0.228,7.850877192982456
+dGN · variable dimension,n=40,5,2.27e-15,2.25e-15,1.783,0.284,6.278169014084507
+dGN · variable dimension,n=50,5,1.92e-15,1.92e-15,1.915,0.409,4.682151589242054
+dGN · variable dimension,n=60,5,2.08e-15,2.17e-15,2.081,0.579,3.5941278065630398
+dGN · variable dimension,n=70,5,2.21e-15,2.52e-15,2.456,0.909,2.701870187018702
+dGN · variable dimension,n=80,5,2.4e-15,2.26e-15,2.734,1.428,1.9145658263305323
+dGN · variable order,L=3,5,2.43e-15,1.43e-15,1.092,0.12,9.100000000000001
+dGN · variable order,L=4,5,8.22e-15,1.67e-15,1.895,0.155,12.225806451612904
+dGN · variable order,L=5,5,5.08e-07,2.39e-15,1.082,0.248,4.362903225806452
+dGN · variable order,L=6,5,4.78e-07,3.76e-15,1.2,0.513,2.3391812865497075
+dGN · variable order,L=7,5,9.84e-07,4.95e-15,2.684,2.09,1.2842105263157897
+dGN · variable order,L=8,5,0.0453,1.34e-14,16.748,17.152,0.976445895522388
+TT-CPD · variable dimension,n=10,5,1.38e-08,2.1e-07,2.141,0.163,13.134969325153374
+TT-CPD · variable dimension,n=20,5,5.11e-09,2.22e-08,2.145,0.121,17.727272727272727
+TT-CPD · variable dimension,n=30,5,1.17e-09,2.77e-08,2.156,0.154,14.000000000000002
+TT-CPD · variable dimension,n=40,5,7.52e-10,2.04e-07,2.238,0.204,10.970588235294118
+TT-CPD · variable dimension,n=50,5,1.67e-10,9.03e-08,2.276,0.305,7.462295081967213
+TT-CPD · variable dimension,n=60,5,2.75e-10,5.69e-10,2.414,0.498,4.847389558232932
+TT-CPD · variable dimension,n=70,5,7.37e-12,3.19e-07,2.816,0.765,3.6810457516339867
+TT-CPD · variable dimension,n=80,5,8.46e-12,1.79e-08,3.251,1.234,2.63452188006483
+TT-CPD · variable order,L=3,5,4.55e-15,2.11e-15,1.126,0.13,8.661538461538461
+TT-CPD · variable order,L=4,5,2.46e-09,6.75e-07,2.146,0.231,9.29004329004329
+TT-CPD · variable order,L=5,5,8.15e-10,2e-07,3.182,0.179,17.776536312849164
+TT-CPD · variable order,L=6,5,7.95e-09,3.51e-07,4.256,0.294,14.476190476190478
+TT-CPD · variable order,L=7,5,2.31e-08,4.21e-07,6.499,1.653,3.9316394434361763
+TT-CPD · variable order,L=8,5,1.35e-08,6.63e-07,21.735,16.995,1.2789055604589583

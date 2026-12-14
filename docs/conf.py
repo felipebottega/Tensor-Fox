@@ -1,6 +1,17 @@
+from datetime import date
+from importlib.metadata import version as package_version
+from importlib.metadata import PackageNotFoundError
+
 project = "Tensor Fox"
 author = "Felipe Bottega Diniz"
+copyright = f"2019–{date.today().year}, {author}"
 language = "en"
+
+try:
+    release = package_version("TensorFox")
+except PackageNotFoundError:
+    release = ""
+version = release
 
 extensions = [
     "sphinx.ext.autodoc",
@@ -12,9 +23,18 @@ extensions = [
 ]
 
 html_theme = "sphinx_rtd_theme"
+html_title = "Tensor Fox Documentation"
+html_static_path = ["_static"]
+html_css_files = ["tensorfox.css"]
+html_theme_options = {
+    "navigation_depth": 3,
+    "collapse_navigation": True,
+    "sticky_navigation": True,
+    "style_external_links": True,
+    "style_nav_header_background": "#173c50",
+}
 
 autodoc_member_order = "bysource"
-
 apidoc_modules = [
     {
         "path": "../modules/TensorFox",
