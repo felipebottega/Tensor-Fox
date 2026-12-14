@@ -1,5 +1,12 @@
 # Tensor Fox
 
+[![Documentation](https://readthedocs.org/projects/tensor-fox/badge/?version=latest)](https://tensor-fox.readthedocs.io/en/latest/)
+[![PyPI](https://img.shields.io/pypi/v/TensorFox)](https://pypi.org/project/TensorFox/)
+[![Downloads](https://img.shields.io/pypi/dm/TensorFox)](https://pypistats.org/packages/tensorfox)
+[![License](https://img.shields.io/github/license/felipebottega/Tensor-Fox)](https://github.com/felipebottega/Tensor-Fox/blob/master/LICENSE)
+[![Stars](https://img.shields.io/github/stars/felipebottega/Tensor-Fox)](https://github.com/felipebottega/Tensor-Fox/stargazers)
+[![Last commit](https://img.shields.io/github/last-commit/felipebottega/Tensor-Fox)](https://github.com/felipebottega/Tensor-Fox/commits/master/)
+
 Tensor Fox is a high performance package of multilinear algebra and tensor routines, with focus on the Canonical Polyadic Decomposition (CPD), also called PARAFAC or CANDECOMP. We recommend [the wikipedia article](https://en.wikipedia.org/wiki/Tensor_rank_decomposition) for a introduction to this decomposition. In this package you will find an efficient CPD solver, a great variety of parameters for fine tuning, support to sparse tensors, routines to test models and tensor behavior, rank estimate, statistics, and many more!
 
 ## Table of Contents
