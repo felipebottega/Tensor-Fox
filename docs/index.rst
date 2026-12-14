@@ -18,7 +18,7 @@ Tensor Fox
 
       pip install TensorFox
 
-   :doc:`quickstart` · :doc:`installation` · :doc:`API reference <api/modules>` · `GitHub <https://github.com/felipebottega/Tensor-Fox>`_
+   :doc:`tutorials/index` · :doc:`quickstart` · :doc:`installation` · :doc:`API reference <api/modules>` · `GitHub <https://github.com/felipebottega/Tensor-Fox>`_
 
 What can you do with Tensor Fox?
 --------------------------------
@@ -29,7 +29,7 @@ What can you do with Tensor Fox?
 
       **Compute low-rank decompositions**
 
-      Use damped Gauss–Newton, alternating least squares or a Tensor Train
+      Use damped Gauss-Newton, alternating least squares or the CPD-TTD
       approach. Start with the :doc:`quickstart`.
 
    .. container:: tfx-feature
@@ -53,13 +53,6 @@ What can you do with Tensor Fox?
       Learn tensor algebra, image approximation and classification through
       :doc:`examples` and :doc:`learning`.
 
-.. note::
-
-   CPD is a nonconvex numerical problem. A small reconstruction error is not
-   by itself proof of the tensor's rank or of unique factor recovery.
-   The compressed core and factor matrices must fit in RAM, even when the
-   sparse input is stored on disk.
-
 Documentation
 -------------
 
@@ -69,6 +62,12 @@ Documentation
 
    installation
    quickstart
+
+.. toctree::
+   :maxdepth: 2
+   :caption: Tutorials
+
+   tutorials/index
 
 .. toctree::
    :maxdepth: 2

@@ -7,7 +7,7 @@ This page reports the project's published comparison of **Tensor Fox 2.0.0** wit
 ## Experimental setup
 
 - Intel Core i7-9700, 8 cores, 64 GB RAM.
-- 30 CPD runs for each tensor, method and version; the reported error and time are medians.
+- 30 CPD runs for each tensor, method and version. The reported error and time are medians.
 - Default settings for each version apart from the chosen method. This is not an equal-achieved-accuracy experiment.
 - For noisy swamp and bottleneck data, the fit is evaluated against the original noiseless tensor, not the noisy input.
 
@@ -47,7 +47,7 @@ The swimmer improved in both median time and residual. Not all cases improved in
 
 ## Higher-order tensors
 
-Both families have nominal CP rank 5. One varies the dimension of an order-four tensor from 10 to 80; the other varies the order from 3 to 8 with all dimensions 10. The two families use distinct 10 × 10 × 10 × 10 tensors. Each tensor is reused for 30 computations per method and version.
+Both families are constructed from five rank-one terms. One varies the dimension of an order-four tensor from 10 to 80, while the other varies the order from 3 to 8 with all dimensions 10. The two families use distinct 10 × 10 × 10 × 10 tensors. Each tensor is reused for 30 computations per method and version.
 
 ### dGN · variable dimension
 
@@ -73,7 +73,7 @@ Both families have nominal CP rank 5. One varies the dimension of an order-four 
 | L=7 | 9.84e-7 | 4.95e-15 | 2.684 | 2.090 |
 | L=8 | 4.53e-2 | 1.34e-14 | 16.748 | 17.152 |
 
-### TT-CPD · variable dimension
+### CPD-TTD · variable dimension
 
 | Dimension | Relative error (v1) | Relative error (v2) | Time (v1, s) | Time (v2, s) |
 | --- | ---: | ---: | ---: | ---: |
@@ -86,7 +86,7 @@ Both families have nominal CP rank 5. One varies the dimension of an order-four 
 | n=70 | 7.37e-12 | 3.19e-7 | 2.816 | 0.765 |
 | n=80 | 8.46e-12 | 1.79e-8 | 3.251 | 1.234 |
 
-### TT-CPD · variable order
+### CPD-TTD · variable order
 
 | Order | Relative error (v1) | Relative error (v2) | Time (v1, s) | Time (v2, s) |
 | --- | ---: | ---: | ---: | ---: |
@@ -100,9 +100,9 @@ Both families have nominal CP rank 5. One varies the dimension of an order-four 
 ### Accuracy versus speed
 
 ```{figure} images/benchmark-accuracy.svg
-:alt: Log-scale chart of v2 median relative error versus tensor order for dGN and TT-CPD.
+:alt: Log-scale chart of v2 median relative error versus tensor order for dGN and CPD-TTD.
 
-Variable-order benchmark, v2 medians. TT-CPD is often faster in these experiments, but its median errors are higher for orders above three. The methods should not be compared by time alone.
+Variable-order benchmark, v2 medians. CPD-TTD is often faster in these experiments, but its median errors are higher for orders above three. The methods should not be compared by time alone.
 ```
 
 The original README also reports the following counts across 420 higher-order trials per method and version:
@@ -110,9 +110,9 @@ The original README also reports the following counts across 420 higher-order tr
 | Method | Trials per version | e > 1e-5 (v1) | e > 1e-5 (v2) | e > 1e-3 (v1) | e > 1e-3 (v2) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | dGN | 420 | 39 | 11 | 36 | 10 |
-| TT-CPD | 420 | 9 | 0 | 2 | 0 |
+| CPD-TTD | 420 | 9 | 0 | 2 | 0 |
 
-For dGN, the fraction reaching a relative error at most 1e-12 rose from 70.7% to 97.4%. In this experiment, TT-CPD v2 has no trial with relative error above 1e-5. These results are specific to these tensors and settings.
+For dGN, the fraction reaching a relative error at most 1e-12 rose from 70.7% to 97.4%. In this experiment, CPD-TTD v2 has no trial with relative error above 1e-5. These results are specific to these tensors and settings.
 
 ## Run your own benchmark
 

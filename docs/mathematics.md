@@ -1,32 +1,32 @@
 # Mathematical background
 
-This chapter introduces the mathematical objects used throughout Tensor Fox. The notation follows the author's thesis, with mode numbers starting at 1 in equations. NumPy array indices start at 0.
+This chapter introduces the mathematical objects used throughout Tensor Fox. We follow the notation in Section 1.1 of the thesis. Scalars are written in lower case, vectors in bold lower case, matrices in bold upper case and tensors in calligraphic upper case. Superscripts in parentheses identify members of a sequence. Mode numbers start at 1 in equations. NumPy array indices start at 0. In Python examples, `T`, `S`, `U` and `W` denote the corresponding arrays.
 
 ## Tensors, order and shape
 
-A tensor of order $L$ can be represented in coordinates as a multidimensional array $T\in\mathbb R^{I_1\times\cdots\times I_L}$. A vector has order one, a matrix order two, and a stack of matrices order three. Order is the number of axes, not the rank.
+A tensor of order $L$ can be represented in coordinates as a multidimensional array $\mathcal{T}\in\mathbb R^{I_1\times\cdots\times I_L}$. A vector has order one, a matrix order two, and a stack of matrices order three. Order is the number of axes, not the rank.
 
 ![Vectors, matrices and higher-order tensors, from the Tensor Fox repository.](images/tensor-intuition.png)
 
-For a third-order tensor, fixing two indices gives a *fiber* (a vector); fixing one gives a *slice* (a matrix). The number of dense entries grows as $\prod_{\ell=1}^L I_\ell$.
+For a third-order tensor, fixing two indices gives a *fiber* (a vector). Fixing one gives a *slice* (a matrix). The number of dense entries grows as $\prod_{\ell=1}^L I_\ell$.
 
-## Outer products and canonical polyadic decomposition
+## Tensor products and canonical polyadic decomposition
 
-Given nonzero vectors $w^{(\ell)}\in\mathbb R^{I_\ell}$, their outer product is a rank-one tensor with entries
-
-$$
-(w^{(1)}\otimes\cdots\otimes w^{(L)})_{i_1\ldots i_L}
-=\prod_{\ell=1}^L w^{(\ell)}_{i_\ell}.
-$$
-
-The CPD represents a tensor as a sum of these separable terms:
+We write $\|\mathcal{T}\|$ for the Frobenius norm, following the thesis. Given nonzero vectors $\mathbf{w}^{(\ell)}\in\mathbb R^{I_\ell}$, their tensor product is a rank-one tensor with entries
 
 $$
-\widehat T=\sum_{r=1}^R w_r^{(1)}\otimes\cdots\otimes w_r^{(L)},\qquad
-W^{(\ell)}=[w_1^{(\ell)},\ldots,w_R^{(\ell)}].
+(\mathbf{w}^{(1)}\otimes\cdots\otimes \mathbf{w}^{(L)})_{i_1\ldots i_L}
+=\prod_{\ell=1}^L \mathbf{w}^{(\ell)}_{i_\ell}.
 $$
 
-Tensor Fox stores a CPD as a list of matrices $W^{(\ell)}\in\mathbb R^{I_\ell\times R}$, with weights absorbed into the columns. Storing the factors takes $R\sum_{\ell}I_\ell$ scalar values rather than $\prod_{\ell}I_\ell$. This describes representation size, not peak solver memory.
+A rank-$R$ CPD approximates a tensor by a sum of $R$ rank-one tensors:
+
+$$
+\widetilde{\mathcal{T}}=\sum_{r=1}^R \mathbf{w}_r^{(1)}\otimes\cdots\otimes \mathbf{w}_r^{(L)},\qquad
+\mathbf{W}^{(\ell)}=[\mathbf{w}_1^{(\ell)},\ldots,\mathbf{w}_R^{(\ell)}].
+$$
+
+Tensor Fox stores a CPD as a list of matrices $\mathbf{W}^{(\ell)}\in\mathbb R^{I_\ell\times R}$, with weights absorbed into the columns. Storing the factors takes $R\sum_{\ell}I_\ell$ scalar values rather than $\prod_{\ell}I_\ell$. This describes representation size, not peak solver memory.
 
 ```{figure} images/cpd.svg
 :alt: A third-order tensor represented by rank-one outer products of vectors.
@@ -38,50 +38,50 @@ For a 100 × 100 × 100 tensor, a rank-10 model stores 3,000 factor values inste
 
 ### Rank, ambiguity and conditioning
 
-CP rank is the minimum number of rank-one terms needed for an exact representation. Finding it is generally NP-hard. Unlike matrix SVD, a CPD need not be orthogonal; uniqueness is conditional, and column permutation and compensating rescaling are unavoidable ambiguities.
+The rank of a tensor, denoted by $\operatorname{rank}(\mathcal{T})$, is the minimum number of rank-one terms needed for an exact representation. Finding it is generally NP-hard. Unlike matrix SVD, a CPD need not be orthogonal. Uniqueness is conditional, and column permutation and compensating rescaling are unavoidable ambiguities.
 
-For order three and higher, sets of tensors of bounded CP rank need not be closed. A sequence of rank-$R$ tensors may converge to one of higher rank (border rank). In such a case the best rank-$R$ approximation may not exist, although the infimum of the error does. Large, mutually cancelling factors can be a symptom of degeneracy.
+For order three and higher, sets of tensors of bounded rank need not be closed. A sequence of rank-$R$ tensors may converge to one of higher rank (border rank). In such a case the best rank-$R$ approximation may not exist, although the infimum of the error does. Large, mutually cancelling factors can be a symptom of degeneracy.
 
 ## Unfolding and multilinear rank
 
 Unfolding mode $\ell$ arranges the tensor's mode-$\ell$ fibers as the columns of a matrix:
 
 $$
-T_{(\ell)}\in\mathbb R^{I_\ell\times\prod_{j\ne\ell}I_j}.
+\mathbf{T}_{(\ell)}\in\mathbb R^{I_\ell\times\prod_{j\ne\ell}I_j}.
 $$
 
-The multilinear rank is the tuple of matrix ranks of all mode unfoldings. Every tensor of CP rank at most $R$ has unfolding ranks at most $R$; the converse does not generally hold.
+The mode-$\ell$ rank is $\operatorname{rank}^{(\ell)}(\mathcal{T})=\operatorname{rank}(\mathbf{T}_{(\ell)})$. The multilinear rank is the tuple of these ranks. Every tensor of rank at most $R$ has unfolding ranks at most $R$. The converse does not generally hold.
 
-In Tensor Fox, `unfold(T, mode)` uses mode numbers **1 through L** and its own Fortran-order convention. `foldback` is the corresponding inverse. `unfold_C` provides a different ordering; do not interchange conventions without checking the column permutation.
+In Tensor Fox, `unfold(T, mode)` uses mode numbers **1 through L** and its own Fortran-order convention. `foldback` is the corresponding inverse. `unfold_C` provides a different ordering. Do not interchange conventions without checking the column permutation.
 
 ## MLSVD and Tucker representation
 
-The multilinear singular value decomposition (MLSVD, or HOSVD) is a higher-order analogue of SVD:
+The multilinear singular value decomposition (MLSVD) is a higher-order analogue of the singular value decomposition (SVD). We use the thesis notation for multilinear multiplication, $(\mathbf{M}^{(1)},\ldots,\mathbf{M}^{(L)})\cdot\mathcal{T}$:
 
 $$
-T=S\times_1 U^{(1)}\times_2\cdots\times_L U^{(L)}.
+\mathcal{T}=(\mathbf{U}^{(1)},\ldots,\mathbf{U}^{(L)})\cdot\mathcal{S}.
 $$
 
-The columns of the $U^{(\ell)}$ are orthonormal and the full MLSVD core is all-orthogonal. Keeping only selected columns yields a smaller core $S$ of shape $(k_1,\ldots,k_L)$. The approximation is the projection onto the product of the selected subspaces. This is a Tucker-type representation, not a CPD.
+The columns of the $\mathbf{U}^{(\ell)}$ are orthonormal and the full MLSVD core is all-orthogonal. Keeping only selected columns yields a truncated core $\widetilde{\mathcal{S}}$ of shape $(\widetilde R_1,\ldots,\widetilde R_L)$. In the notation of Section 4.1.1, the approximation is $\widetilde{\mathcal{T}}=(\widetilde{\mathbf{U}}^{(1)},\ldots,\widetilde{\mathbf{U}}^{(L)})\cdot\widetilde{\mathcal{S}}$. This is a Tucker-type representation, not a CPD.
 
 ```{figure} images/mlsvd.svg
-:alt: Large tensor, three orthonormal basis matrices and a smaller core linked by projection and reconstruction.
+:alt: Large tensor, a smaller core and basis matrices linked by compression and uncompression.
 
 MLSVD compression changes the dimensions of the optimization problem while retaining a subspace in each mode.
 ```
 
-CP rank and multilinear rank measure different structures. Tucker/MLSVD is useful for dimensionality reduction; CPD is particularly useful when individual separable components are of interest.
+Rank and multilinear rank measure different structures. The MLSVD is useful for dimensionality reduction. CPD is particularly useful when individual separable components are of interest.
 
-## Tensor Train
+## Tensor train decomposition
 
-A Tensor Train (TT) represents each entry through a product of small matrices:
+The tensor train decomposition (TTD) approximates a tensor through a product of small matrices, as in Equation 4.2 of the thesis:
 
 $$
-T_{i_1\ldots i_L}=G_1(i_1)G_2(i_2)\cdots G_L(i_L),
+\widetilde{t}_{i_1\ldots i_L}=\mathbf{G}^{(1)}(i_1)\mathbf{G}^{(2)}(i_2)\cdots\mathbf{G}^{(L)}(i_L),
 $$
 
-where the first and last boundary ranks are one. The TT ranks specify the dimensions of the contracted indices. The Tensor Fox TT-CPD algorithm uses a particular rank-$R$ train representation and solves a sequence of third-order CPD problems; the final result is still a list of CP factors, not TT cores.
+Here $\mathbf{G}^{(\ell)}(i_\ell)$ has shape $r_{\ell-1}\times r_\ell$, with $r_0=r_L=1$. The TT-ranks specify the dimensions of the contracted indices, and $\mathcal{G}^{(\ell)}$ denotes a core of the TTD. The Tensor Fox CPD-TTD algorithm uses a particular TTD with internal ranks $R$ and solves a sequence of third-order CPD problems. The final result is still a list of factor matrices of the CPD, not cores of the TTD.
 
-![Tensor Train representation from the project tutorial.](images/tensor-train.png)
+![Tensor train decomposition representation from the project tutorial.](images/tensor-train.png)
 
-For more detail, see thesis chapters 1–4 in [References](references.md), and the [algorithm guide](algorithms.md).
+For more detail, see thesis chapters 1-4 in [References](references.md), and the [algorithm guide](algorithms.md).

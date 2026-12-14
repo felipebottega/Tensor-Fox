@@ -15,9 +15,9 @@ S, U, T1, sigmas, compression_error = tfx.mlsvd(
 print("Core:", S.shape)
 print("Basis shapes:", [A.shape for A in U])
 
-T_compressed = tfx.multilin_mult(U, tfx.unfold(S, 1), S.shape)
+T_approx = tfx.multilin_mult(U, tfx.unfold(S, 1), S.shape)
 print("Relative compression error:",
-      np.linalg.norm(T - T_compressed) / np.linalg.norm(T))
+      np.linalg.norm(T - T_approx) / np.linalg.norm(T))
 
 
 options.svd_n_components = 5

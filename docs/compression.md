@@ -5,7 +5,7 @@
 A central design principle of Tensor Fox is to reduce the size of the CPD optimization problem without discarding important information. This is the role of the multilinear singular value decomposition.
 
 ```{figure} images/mlsvd.svg
-:alt: A large tensor projected onto lower-dimensional subspaces and represented by a compact core.
+:alt: A tensor compressed into a smaller core and uncompressed using the retained matrices.
 
 The core is small, while the basis matrices retain the information required to return to the original coordinates.
 ```
@@ -30,16 +30,16 @@ S, U, T1, sigmas, compression_error = tfx.mlsvd(
 print("Core:", S.shape)
 print("Basis shapes:", [A.shape for A in U])
 
-T_compressed = tfx.multilin_mult(U, tfx.unfold(S, 1), S.shape)
+T_approx = tfx.multilin_mult(U, tfx.unfold(S, 1), S.shape)
 print("Relative compression error:",
-      np.linalg.norm(T - T_compressed) / np.linalg.norm(T))
+      np.linalg.norm(T - T_approx) / np.linalg.norm(T))
 ```
 
 The five returned quantities are the core tensor, list of basis matrices, first unfolding of the input, singular-value arrays and diagnostic relative error (which can be `None` for non-diagnostic display levels). With compression disabled on dense input, the core is the original tensor and the basis/unfolding/singular-value outputs can be `None`.
 
 ## What controls core size?
 
-The implementation first chooses how many singular components to compute. With `svd_n_components=None`, a heuristic based on the CP rank estimate, mode dimensions and order is used; the memory heuristic can reduce the initial dimensions when the dense core would be too large. Setting `svd_n_components` explicitly overrides that heuristic, subject to the unfolding dimensions and other limits.
+The implementation first chooses how many singular components to compute. With `svd_n_components=None`, a heuristic based on the tensor rank estimate, mode dimensions and order is used. The memory heuristic can reduce the initial dimensions when the dense core would be too large. Setting `svd_n_components` explicitly overrides that heuristic, subject to the unfolding dimensions and other limits.
 
 `tol_mlsvd` then controls the truncation based on the available spectral information. For example, `clean_compression` compares the discarded fraction of squared singular-value energy with `tol_mlsvd / L`. This is not identical to imposing that value directly on the final relative Frobenius error. Approximate SVDs, component limits and memory-driven truncation also affect the achieved result.
 
@@ -55,19 +55,19 @@ For dense input, `tol_mlsvd=-1` bypasses compression altogether. This is useful 
 
 ## Why solving on the core works
 
-For orthonormal basis matrices $U^{(\ell)}$, define the compressed tensor
+Let $\widetilde{\mathbf{U}}^{(\ell)}$ be the retained orthonormal columns of the mode matrices. Using the notation of Sections 2.1 and 4.1.1 of the thesis, define the truncated core
 
 $$
-S=T\times_1 (U^{(1)})^\top\cdots\times_L (U^{(L)})^\top.
+\widetilde{\mathcal{S}}=((\widetilde{\mathbf{U}}^{(1)})^T,\ldots,(\widetilde{\mathbf{U}}^{(L)})^T)\cdot\mathcal{T}.
 $$
 
-If $\widehat S$ is a CP approximation of the core and $\widehat T$ is its lifting into the original space, then in exact arithmetic
+Denote a rank-$R$ CPD approximation of this core by $\mathcal{S}_{\mathrm{CPD}}$. Its uncompression is $\widetilde{\mathcal{T}}=(\widetilde{\mathbf{U}}^{(1)},\ldots,\widetilde{\mathbf{U}}^{(L)})\cdot\mathcal{S}_{\mathrm{CPD}}$. In exact arithmetic
 
 $$
-\|T-\widehat T\|_F^2=\|T\|_F^2-\|S\|_F^2+\|S-\widehat S\|_F^2.
+\|\mathcal{T}-\widetilde{\mathcal{T}}\|^2=\|\mathcal{T}\|^2-\|\widetilde{\mathcal{S}}\|^2+\|\widetilde{\mathcal{S}}-\mathcal{S}_{\mathrm{CPD}}\|^2.
 $$
 
-The first difference is the energy lost by compression. The last term measures the error of the core CPD. This identity underlies the projected residual used for disk-backed tensors: it avoids reconstructing the dense input and can avoid a second full pass over the sparse entries. Subtracting nearly equal squared norms can lose numerical accuracy; a tiny residual estimated this way must be interpreted with care.
+The first difference is the energy lost by compression. The last term measures the error of the core CPD. This identity underlies the projected residual used for disk-backed tensors: it avoids reconstructing the dense input and can avoid a second full pass over the sparse entries. Subtracting nearly equal squared norms can lose numerical accuracy. A tiny residual estimated this way must be interpreted with care.
 
 ## Select the retained dimensions
 
@@ -84,6 +84,6 @@ n, history, S, U, sigmas, ordering = tfx.find_mlsvd(
 )
 ```
 
-The selection is numerical and heuristic. If `find_mlsvd` reorders modes, restore the ordering of the factors and basis matrices with `unsort_dims` before lifting a CPD of the core. `cpd` itself performs this ordering restoration automatically.
+The selection is numerical and heuristic. If `find_mlsvd` reorders modes, restore the ordering of the factors and basis matrices with `unsort_dims` before uncompressing a CPD of the core. `cpd` itself performs this ordering restoration automatically.
 
 See [Out-of-core computation](out_of_core.md) for how the same ideas apply when the coordinate data cannot fit in memory.

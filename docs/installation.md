@@ -1,6 +1,6 @@
 # Installation
 
-Tensor Fox is distributed on [PyPI](https://pypi.org/project/TensorFox/) as `TensorFox`. The examples in this manual target the 2.3.0 source tree and use Python 3.12 as the recommended reference environment. The package uses NumPy, SciPy and Numba for its numerical computations; a CUDA installation is not required.
+Tensor Fox is distributed on [PyPI](https://pypi.org/project/TensorFox/) as `TensorFox`. The examples in this manual target the 2.3.0 source tree and use Python 3.12 as the recommended reference environment. The package uses NumPy, SciPy and Numba for its numerical computations. A CUDA installation is not required.
 
 ## Install the package
 
@@ -55,7 +55,7 @@ conda activate tfx_env
 python -m pip install TensorFox
 ```
 
-MKL variants depend on the operating system and architecture; if the solver cannot resolve these packages, use the standard NumPy/SciPy distribution instead. Install `notebook` and `ipykernel` if you want to use the supplied notebooks, and `threadpoolctl` if you want to inspect or limit BLAS thread pools.
+MKL variants depend on the operating system and architecture. If the solver cannot resolve these packages, use the standard NumPy/SciPy distribution instead. Install `notebook` and `ipykernel` if you want to use the supplied notebooks, and `threadpoolctl` if you want to inspect or limit BLAS thread pools.
 
 ## First execution and JIT compilation
 

@@ -20,7 +20,7 @@ Disk-backed input does not imply that every intermediate result is stored on dis
 | Combined NumPy table | `['tensor.npy', dims, False]` | Set Boolean explicitly |
 | Combined text table | `['tensor.tns', dims, True]` | Set Boolean explicitly |
 
-Separate text files contain one value per line, one coordinate row per line, and the dimensions as whitespace-separated integers. Combined text rows contain $L$ coordinates followed by a value; no header is expected. Dimensions may be a list, array, tuple or a small text/NumPy file. File paths may be strings or `Path` objects.
+Separate text files contain one value per line, one coordinate row per line, and the dimensions as whitespace-separated integers. Combined text rows contain $L$ coordinates followed by a value. No header is expected. Dimensions may be a list, array, tuple or a small text/NumPy file. File paths may be strings or `Path` objects.
 
 ## Example: use memory maps
 
@@ -48,18 +48,18 @@ with TemporaryDirectory() as directory:
     print(output.rel_error)
 ```
 
-Passing the file paths lets Tensor Fox open and close the mappings that it owns. Alternatively, open the values and indices using `np.load(path, mmap_mode='r')` and pass those arrays directly; the caller is responsible for their lifetime. Reusing the mappings is useful for repeated decompositions of the same data. Memory mapping avoids reading the whole file at once, but accessed pages may be cached by the operating system.
+Passing the file paths lets Tensor Fox open and close the mappings that it owns. Alternatively, open the values and indices using `np.load(path, mmap_mode='r')` and pass those arrays directly. The caller is responsible for their lifetime. Reusing the mappings is useful for repeated decompositions of the same data. Memory mapping avoids reading the whole file at once, but accessed pages may be cached by the operating system.
 
 ## Memory, disk and performance planning
 
-For a CP rank $R$ and retained mode dimensions $k_\ell$, two essential in-memory storage costs in double precision are approximately
+For a rank-$R$ CPD and retained mode dimensions $\widetilde R_\ell$, two essential in-memory storage costs in double precision are approximately
 
 $$
-8\prod_\ell k_\ell\ \text{bytes (dense core)},\qquad
+8\prod_\ell \widetilde R_\ell\ \text{bytes (dense core)},\qquad
 8R\sum_\ell I_\ell\ \text{bytes (final factors)}.
 $$
 
-Compression matrices, linear-solver workspaces, sorted sparse buffers, other intermediates and the Python runtime require additional memory. For the basis matrices alone, allow approximately $8\sum_\ell I_\ell k_\ell$ bytes. These are representation-size estimates, not upper bounds on peak RAM.
+Compression matrices, linear-solver workspaces, sorted sparse buffers, other intermediates and the Python runtime require additional memory. For the basis matrices alone, allow approximately $8\sum_\ell I_\ell \widetilde R_\ell$ bytes. These are representation-size estimates, not upper bounds on peak RAM.
 
 - Choose a writable `out_of_core_tempdir` with sufficient free space for temporary conversions and external sorting. A fast SSD is preferable.
 - Use `.npy` coordinate files for repeated runs. Text conversion and parsing can dominate runtime.
@@ -90,7 +90,7 @@ data = np.load('samples/subset_data.npy', mmap_mode='r')
 idxs = np.load('samples/subset_idxs.npy', mmap_mode='r')
 ```
 
-Supply the original dimensions from the dataset metadata, not merely the maxima of the sampled coordinates. The sample has a different tensor from the original: unselected entries are treated as zero in the sample, so do not claim a fit to the full original tensor. `save_text=False` means the requested `.tns` output itself is not written; its stem names the two NumPy files. Supply `total_lines` only if the entry count is known under the same comment/blank-line policy. For large coordinates choose an adequate integer dtype via `int_type`.
+Supply the original dimensions from the dataset metadata, not merely the maxima of the sampled coordinates. The sample has a different tensor from the original: unselected entries are treated as zero in the sample, so do not claim a fit to the full original tensor. `save_text=False` means the requested `.tns` output itself is not written. Its stem names the two NumPy files. Supply `total_lines` only if the entry count is known under the same comment/blank-line policy. For large coordinates choose an adequate integer dtype via `int_type`.
 
 ## Advanced: explicit disk-backed MLSVD
 
@@ -107,7 +107,7 @@ S, U, _, sigmas, e = tfx.mlsvd(
 )
 ```
 
-The `ordering` argument is required for a memory-mapped sparse input. If no sorting is performed, use `np.arange(len(dims))`. When fitting the core separately, use the same rank, lift each factor using its corresponding basis, then restore the original mode order:
+The `ordering` argument is required for a memory-mapped sparse input. If no sorting is performed, use `np.arange(len(dims))`. When fitting the core separately, use the same rank, uncompress each factor matrix using its corresponding compression matrix, then restore the original mode order:
 
 ```python
 core_options = tfx.make_options()
@@ -119,6 +119,6 @@ full_error = tfx.sparse_residual_out_of_core(
 )
 ```
 
-The explicit workflow is useful when reusing a compression, but `cpd` normally manages it for you. The full sparse residual routine includes implicit zeros. Projected residuals and Gram-based identities can lose relative precision close to an exact fit; test small representative cases against a direct residual.
+The explicit workflow is useful when reusing a compression, but `cpd` normally manages it for you. The full sparse residual routine includes implicit zeros. Projected residuals and Gram-based identities can lose relative precision close to an exact fit. Test small representative cases against a direct residual.
 
-For an extended example and the associated dataset files, see the [disk-backed sparse tutorial](https://github.com/felipebottega/Tensor-Fox/blob/master/tutorial/12-sparse_tensors_on_disk.ipynb).
+For an extended example and the associated dataset files, see the {doc}`disk-backed sparse tutorial <tutorials/12-sparse_tensors_on_disk>`.

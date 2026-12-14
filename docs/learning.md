@@ -52,23 +52,23 @@ predictions = tl.mlsvd_predictions(X_test, F, U2, p=0.8)
 print('Held-out accuracy:', np.mean(predictions == y_test))
 ```
 
-The value `p` controls the retained singular-value fraction in the class-subspace calculation; the current prediction code uses the sum of singular values, not their squared energy. Tune it on validation data, not on the test set. The training routine requires that all class directions be retained. In particular, check `success` and preserve the third mode when selecting `trunc_dims`.
+The value `p` controls the retained singular-value fraction in the class-subspace calculation. The current prediction code uses the sum of singular values, not their squared energy. Tune it on validation data, not on the test set. The training routine requires that all class directions be retained. In particular, check `success` and preserve the third mode when selecting `trunc_dims`.
 
-`data2tens` is available for organizing and augmenting data by class; it expects integer class indices starting at zero and assumes every class has samples. Inspect the returned dimensions and labels. Always split the data before augmentation or fitting normalization/PCA to avoid leakage between training and evaluation sets.
+`data2tens` is available for organizing and augmenting data by class. It expects integer class indices starting at zero and assumes every class has samples. Inspect the returned dimensions and labels. Always split the data before augmentation or fitting normalization/PCA to avoid leakage between training and evaluation sets.
 
 ## CPD-based classification
 
-The CPD-based model represents the weights associated with each class by a low-rank tensor. Its score is built from products of dot products between an input vector and the CP factors, followed by a nonlinear activation. It can express high-order feature interactions without storing a full dense weight tensor.
+The CPD-based model represents the weights associated with each class by a low-rank tensor. Its score is built from products of dot products between an input vector and the factor matrices of the CPD, followed by a nonlinear activation. It can express high-order feature interactions without storing a full dense weight tensor.
 
 The module's main workflow is:
 
 1. Fit normalization on training inputs using `normalization` and retain the returned statistics.
-2. Call `prepare_data` for PCA and a bias coordinate; apply the same transformation to validation inputs using `norm_pca`.
+2. Call `prepare_data` for PCA and a bias coordinate and apply the same transformation to validation inputs using `norm_pca`.
 3. Initialize the model with `init_W(m, L, n, R)`, where `m` is the class count, `L` the weight tensor order, `n` the transformed input dimension and `R` the model rank.
 4. Train with `cpd_train`, passing the training and validation arrays, labels and initial weights.
 5. Evaluate raw held-out inputs using `cpd_test` and predict using `cpd_predictions`, passing the learned PCA and normalization quantities.
 
-Hyperparameters include the learning rate `alpha`, decay `alpha_decay`, regularization `Lambda`, epochs, batch size, norm constraint and dropout. Model rank is a capacity choice, not necessarily the CP rank of the data itself. `simplify_model` attempts to reduce the ranks of trained weight tensors; validate predictive quality again after simplification.
+Hyperparameters include the learning rate `alpha`, decay `alpha_decay`, regularization `Lambda`, epochs, batch size, norm constraint and dropout. Model rank is a capacity choice, not necessarily the tensor rank of the data itself. `simplify_model` attempts to reduce the ranks of trained weight tensors. Validate predictive quality again after simplification.
 
 The following notebooks contain the full original workflows on handwritten digits and require the corresponding Kaggle dataset files:
 

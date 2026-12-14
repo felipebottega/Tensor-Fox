@@ -2,7 +2,7 @@
 
 **Download runnable Python examples:** {download}`tfx_separable_function.py <scripts/tfx_separable_function.py>` · {download}`tfx_higher_order.py <scripts/tfx_higher_order.py>`
 
-These examples connect the mathematical ideas to concrete workflows. The small examples are designed for a normal workstation; the repository notebooks may use substantially larger data or require external files.
+These examples connect the mathematical ideas to concrete workflows. The small examples are designed for a normal workstation. The repository notebooks may use substantially larger data or require external files.
 
 ## A separable model of a multivariate function
 
@@ -12,7 +12,7 @@ $$
 f(x,y,z)=\sin(x)\cos(y)(1+z)+\cos(2x)\sin(y)e^{-z}.
 $$
 
-The resulting tensor has a CP representation with at most two components. This is a simple version of the function-approximation application in the introduction of the thesis.
+The resulting tensor has a CPD with at most two rank-one terms. This is a simple version of the function-approximation application in the introduction of the thesis.
 
 ```python
 import numpy as np
@@ -50,12 +50,12 @@ R = 15
 options = tfx.make_options()
 options.num_threads = 1
 factors, output = tfx.cpd(T, R, options)
-T_hat = tfx.cpd2tens(factors)
-Image.fromarray(np.clip(np.rint(T_hat), 0, 255).astype(np.uint8)).save('approximation.png')
+T_approx = tfx.cpd2tens(factors)
+Image.fromarray(np.clip(np.rint(T_approx), 0, 255).astype(np.uint8)).save('approximation.png')
 print('CPD error before clipping:', output.rel_error)
 ```
 
-For rank greater than the color-mode dimension, use dGN or ALS rather than TT-CPD. The factor storage ratio is not the same as the compression ratio of a PNG or JPEG file, which also depends on data encoding. The rounded and clipped image may have a different error from the raw numerical approximation.
+For rank greater than the color-mode dimension, use dGN or ALS rather than CPD-TTD. The factor storage ratio is not the same as the compression ratio of a PNG or JPEG file, which also depends on data encoding. The rounded and clipped image may have a different error from the raw numerical approximation.
 
 ```{figure} images/image-compression.png
 :alt: Original repository image next to its CPD and MLSVD approximations.
@@ -96,23 +96,23 @@ The swimmer is a classic synthetic benchmark containing 256 images of a figure w
 Selected slices of the repository's `tutorial/swimmer.npy` dataset.
 ```
 
-The [swimmer notebook](https://github.com/felipebottega/Tensor-Fox/blob/master/tutorial/7-first_problem.ipynb) demonstrates loading the 32 × 32 × 256 tensor, fitting a CPD and visualizing the individual rank-one terms.
+The {doc}`swimmer notebook <tutorials/7-first_problem>` demonstrates loading the 32 × 32 × 256 tensor, fitting a CPD and visualizing the individual rank-one terms.
 
 ## Notebooks in the repository
 
 | Tutorial | Topics |
 | --- | --- |
-| [1 – First steps](https://github.com/felipebottega/Tensor-Fox/blob/master/tutorial/1-first_steps.ipynb) | Basic CPD and normalization |
-| [2 – Basic options](https://github.com/felipebottega/Tensor-Fox/blob/master/tutorial/2-basic_options.ipynb) | Display and tolerances |
-| [3 – Intermediate options](https://github.com/felipebottega/Tensor-Fox/blob/master/tutorial/3-intermediate_options.ipynb) | Solver tuning |
-| [4 – Advanced options](https://github.com/felipebottega/Tensor-Fox/blob/master/tutorial/4-advanced_options.ipynb) | Advanced algorithm controls |
-| [5 – Outputs](https://github.com/felipebottega/Tensor-Fox/blob/master/tutorial/5-outputs.ipynb) | Iteration histories and diagnostics |
-| [6 – Statistics and rank](https://github.com/felipebottega/Tensor-Fox/blob/master/tutorial/6-statistics_and_rank_estimation.ipynb) | Multiple starts and rank search |
-| [7 – First problem](https://github.com/felipebottega/Tensor-Fox/blob/master/tutorial/7-first_problem.ipynb) | Swimmer dataset |
-| [8 – MLSVD truncation](https://github.com/felipebottega/Tensor-Fox/blob/master/tutorial/8-controlling_the_mlsvd_truncation.ipynb) | Choosing the core size |
-| [9 – Convenience tools](https://github.com/felipebottega/Tensor-Fox/blob/master/tutorial/9-convenience_tools.ipynb) | Utility functions |
-| [10 – Conditioning](https://github.com/felipebottega/Tensor-Fox/blob/master/tutorial/10-condition_number.ipynb) | Sensitivity of CPDs |
-| [11 – Sparse tensors](https://github.com/felipebottega/Tensor-Fox/blob/master/tutorial/11-sparse_tensors.ipynb) | Coordinate representation |
-| [12 – Sparse tensors on disk](https://github.com/felipebottega/Tensor-Fox/blob/master/tutorial/12-sparse_tensors_on_disk.ipynb) | Memory maps and large datasets |
+| {doc}`1: First steps <tutorials/1-first_steps>` | Basic CPD and normalization |
+| {doc}`2: Basic options <tutorials/2-basic_options>` | Display and tolerances |
+| {doc}`3: Intermediate options <tutorials/3-intermediate_options>` | Solver tuning |
+| {doc}`4: Advanced options <tutorials/4-advanced_options>` | Advanced algorithm controls |
+| {doc}`5: Outputs <tutorials/5-outputs>` | Iteration histories and diagnostics |
+| {doc}`6: Statistics and rank <tutorials/6-statistics_and_rank_estimation>` | Multiple starts and rank search |
+| {doc}`7: First problem <tutorials/7-first_problem>` | Swimmer dataset |
+| {doc}`8: MLSVD truncation <tutorials/8-controlling_the_mlsvd_truncation>` | Choosing the core size |
+| {doc}`9: Convenience tools <tutorials/9-convenience_tools>` | Utility functions |
+| {doc}`10: Conditioning <tutorials/10-condition_number>` | Sensitivity of CPDs |
+| {doc}`11: Sparse tensors <tutorials/11-sparse_tensors>` | Coordinate representation |
+| {doc}`12: Sparse tensors on disk <tutorials/12-sparse_tensors_on_disk>` | Memory maps and large datasets |
 
 For current API signatures and defaults, use the [API guide](api_guide.md) and [solver options](options.md) rather than assuming that all notebook cells reflect the latest implementation.

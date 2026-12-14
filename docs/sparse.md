@@ -14,12 +14,12 @@ The standard in-memory representation is a Python list `[data, idxs, dims]`:
 | `idxs` | `(nnz, L)` | Integer, zero-based coordinates. |
 | `dims` | `(L,)` | Positive integer dimensions, including trailing all-zero regions. |
 
-Coordinates must be unique and within the declared dimensions. The arrays need not contain entries in a particular sorted order. Missing coordinates represent **zeros**, not missing observations. Tensor Fox does not interpret this format as a masked or weighted CP completion problem.
+Coordinates must be unique and within the declared dimensions. The arrays need not contain entries in a particular sorted order. Missing coordinates represent **zeros**, not missing observations. Tensor Fox does not interpret this format as a masked or weighted tensor completion problem.
 
 ```{figure} images/sparse.svg
 :alt: Sparse tensor coordinates with a values array, coordinate matrix and shape vector.
 
-The coordinate rows determine where each stored value belongs; all other entries are zero.
+The coordinate rows determine where each stored value belongs. All other entries are zero.
 ```
 
 ## A complete small example
@@ -50,7 +50,7 @@ entries = np.array([[1, 2, 3, 3.0], [3, 4, 5, 2.0]])
 factors, output = tfx.cpd([entries, [4, 5, 6], True], 2, options)
 ```
 
-Use `False` for zero-based coordinates. A combined floating-point table is convenient for small examples; separate integer coordinate arrays are preferable for very large integer coordinates, because floating-point numbers cannot represent all large integers exactly.
+Use `False` for zero-based coordinates. A combined floating-point table is convenient for small examples. Separate integer coordinate arrays are preferable for very large integer coordinates, because floating-point numbers cannot represent all large integers exactly.
 
 ## Evaluate the result without reconstructing the tensor
 
@@ -60,7 +60,7 @@ print(values_approx)
 print("Full relative error:", output.rel_error)
 ```
 
-`cpd2sparsetens` evaluates the CPD at the specified coordinates. The relative error computed only on nonzero entries is not the full CPD error, since the approximation may also be nonzero at omitted entries. For a nonzero sparse tensor and CP factors in the same mode order, the full error can also be evaluated with:
+`cpd2sparsetens` evaluates the CPD at the specified coordinates. The relative error computed only on nonzero entries is not the full CPD error, since the approximation may also be nonzero at omitted entries. For a nonzero sparse tensor and its CPD factor matrices in the same mode order, the full error can also be evaluated with:
 
 ```python
 full_error = tfx.sparse_cpd_error(
@@ -71,10 +71,10 @@ full_error = tfx.sparse_cpd_error(
 The squared full residual can be evaluated using the identity
 
 $$
-\|T-\widehat T\|_F^2=\|T\|_F^2+\|\widehat T\|_F^2-2\langle T,\widehat T\rangle.
+\|\mathcal{T}-\widetilde{\mathcal{T}}\|^2=\|\mathcal{T}\|^2+\|\widetilde{\mathcal{T}}\|^2-2\langle \mathcal{T},\widetilde{\mathcal{T}}\rangle.
 $$
 
-For a CPD, $\|\widehat T\|_F^2$ is the sum of the entries of the elementwise product of all factor Gram matrices. The inner product uses only the stored entries of $T$. This avoids a dense reconstruction, although near-zero squared residuals can suffer cancellation.
+For a CPD, $\|\widetilde{\mathcal{T}}\|^2$ is the sum of the entries of the elementwise product of all factor Gram matrices. The inner product uses only the stored entries of $\mathcal{T}$. This avoids a dense reconstruction, although near-zero squared residuals can suffer cancellation.
 
 ## Choose the storage strategy
 
@@ -82,4 +82,4 @@ When coordinate arrays and intermediate sparse structures fit in RAM, the in-mem
 
 When the coordinate data itself is too large for RAM, store it in `.npy` files and use the [out-of-core guide](out_of_core.md). Do not use `sparse2dense` merely to inspect a large logical tensor.
 
-The [sparse tensor notebook](https://github.com/felipebottega/Tensor-Fox/blob/master/tutorial/11-sparse_tensors.ipynb) gives a longer example, including explicit compression.
+The {doc}`sparse tensor notebook <tutorials/11-sparse_tensors>` gives a longer example, including explicit compression.

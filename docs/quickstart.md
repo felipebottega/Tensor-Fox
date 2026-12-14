@@ -17,7 +17,7 @@ T, original_factors = tfx.gen_rand_tensor([8, 9, 10], 2)
 print(T.shape)
 ```
 
-The generator draws Gaussian factor entries and constructs their CPD. This produces a tensor of rank at most two; for generic factors it has rank two. Unlike arbitrary random entries in a dense array, this is a useful test with a known low-rank model.
+The generator draws Gaussian factor entries and constructs their CPD. This produces a tensor of rank at most two. For generic factors it has rank two. Unlike arbitrary random entries in a dense array, this is a useful test with a known low-rank model.
 
 ## 2. Fit a CPD
 
@@ -53,7 +53,7 @@ The reconstruction has the original shape. Numerical errors depend on the initia
 The relative Frobenius error is
 
 $$
-e = \frac{\|T-\widehat T\|_F}{\|T\|_F}.
+e = \frac{\|\mathcal{T}-\widetilde{\mathcal{T}}\|}{\|\mathcal{T}\|}.
 $$
 
 An error of $10^{-3}$ corresponds to a residual norm equal to 0.1% of the input norm. This is not a classification accuracy or a percentage of correctly reconstructed entries.
@@ -74,7 +74,7 @@ print(weights)
 restored = tfx.denormalize(weights, unit_factors)
 ```
 
-Copies are intentional: `normalize` modifies the arrays passed to it. The returned weights must be kept to reconstruct the original approximation; unit factors alone generally represent a different tensor.
+Copies are intentional: `normalize` modifies the arrays passed to it. The returned weights must be kept to reconstruct the original approximation. Unit factors alone generally represent a different tensor.
 
 ## 5. Try the next experiment
 
@@ -83,4 +83,4 @@ Copies are intentional: `normalize` modifies the arrays passed to it. The return
 - [Estimate rank and inspect convergence](diagnostics.md).
 - [Work with sparse coordinates](sparse.md).
 
-The repository's [first-steps notebook](https://github.com/felipebottega/Tensor-Fox/blob/master/tutorial/1-first_steps.ipynb) also includes an explicit 2 × 2 × 2 tensor and factor visualization.
+The repository's {doc}`first-steps notebook <tutorials/1-first_steps>` also includes an explicit 2 × 2 × 2 tensor and factor visualization.
