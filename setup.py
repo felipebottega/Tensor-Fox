@@ -17,6 +17,11 @@ setup(
     packages=find_packages('modules'),
     package_dir={'': 'modules'},
     url='https://github.com/felipebottega/Tensor-Fox',
+    project_urls={
+        'Documentation': 'https://tensor-fox.readthedocs.io/en/latest/',
+        'Source Code': 'https://github.com/felipebottega/Tensor-Fox',
+        'Bug Tracker': 'https://github.com/felipebottega/Tensor-Fox/issues',
+    },
     keywords='Tensor Fox Canonical Polyadic Decomposition CPD PARAFAC CANDECOMP Multilinear Learning',
     install_requires=[
           'numpy>=1.21.0',

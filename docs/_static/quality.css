@@ -1,0 +1,47 @@
+/* The README fox and consistently visible copy controls. */
+.wy-side-nav-search > a img.logo {
+    width: 68px;
+    max-width: 68px;
+    height: auto;
+    margin: .45rem auto .15rem;
+    background: transparent;
+}
+.rst-content button.copybtn { opacity: 1; }
+.rst-content button.copybtn:focus-visible { outline: 2px solid #137b75; outline-offset: 2px; }
+
+/* Separate symbol search from the Read the Docs full-text search. */
+.tfx-api-search {
+    background: #343131;
+    color: #dedede;
+    padding: .65rem 1rem .35rem;
+    font-size: .87rem;
+    text-align: left;
+}
+.tfx-api-search label {
+    display: block;
+    color: #8bd1dd;
+    font-weight: 600;
+    margin-bottom: .35rem;
+}
+.tfx-api-search input {
+    width: 100%;
+    border: 1px solid #8197a0;
+    border-radius: 4px;
+    padding: .4rem .55rem;
+    font: inherit;
+    color: #173c50;
+    background: #fff;
+}
+.tfx-api-search input:focus-visible,
+.tfx-api-search a:focus-visible {
+    outline: 2px solid #8bd1dd;
+    outline-offset: 2px;
+}
+.tfx-api-status { color: #d3d3d3; font-size: .78rem; margin-top: .35rem; }
+.tfx-api-results[hidden] { display: none !important; }
+.tfx-api-results { list-style: none; padding: 0; margin: .4rem 0 0; max-height: 19rem; overflow: auto; }
+.tfx-api-results li { list-style: none; margin: 0; }
+.tfx-api-results a { display: block; padding: .45rem .25rem; color: #f3f3f3; overflow-wrap: anywhere; border-bottom: 1px solid #555; }
+.tfx-api-results a:hover, .tfx-api-results a:focus-visible { color: #fff; background: #494949; }
+.tfx-api-results strong { display: block; font-weight: 600; }
+.tfx-api-results small { display: block; color: #bcd5df; font-size: .72rem; line-height: 1.35; }
