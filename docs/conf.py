@@ -25,10 +25,11 @@ extensions = [
 html_theme = "sphinx_rtd_theme"
 html_title = "Tensor Fox Documentation"
 html_static_path = ["_static"]
-html_css_files = ["tensorfox.css"]
+html_css_files = ["tensorfox.css", "sidebar.css"]
+html_js_files = ["sidebar.js"]
 html_theme_options = {
     "navigation_depth": 3,
-    "collapse_navigation": True,
+    "collapse_navigation": False,
     "sticky_navigation": True,
     "style_external_links": True,
     "style_nav_header_background": "#173c50",

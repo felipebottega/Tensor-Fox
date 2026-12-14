@@ -1,0 +1,50 @@
+/* Disclosure controls for the full Sphinx navigation tree. */
+.wy-menu-vertical.tfx-tree ul.tfx-branch:not(.tfx-open) { display: none !important; }
+.wy-menu-vertical.tfx-tree ul.tfx-branch.tfx-open { display: block !important; }
+.wy-menu-vertical.tfx-tree .toctree-expand { display: none !important; }
+.wy-menu-vertical.tfx-tree .tfx-group-toggle,
+.wy-menu-vertical.tfx-tree .tfx-item-toggle {
+    background: transparent;
+    border: 0;
+    color: inherit;
+    cursor: pointer;
+    font: inherit;
+    box-shadow: none;
+}
+.wy-menu-vertical.tfx-tree .tfx-group-toggle {
+    display: flex;
+    align-items: center;
+    gap: .5em;
+    width: 100%;
+    padding: 0;
+    text-align: left;
+    text-transform: inherit;
+}
+.wy-menu-vertical.tfx-tree .tfx-toggle-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1em;
+    height: 1em;
+    font-size: .9em;
+    line-height: 1;
+    border: 1px solid currentColor;
+    border-radius: 2px;
+    flex-shrink: 0;
+}
+.wy-menu-vertical.tfx-tree li.tfx-parent { position: relative; }
+.wy-menu-vertical.tfx-tree li.tfx-parent > .tfx-item-toggle {
+    position: absolute;
+    top: .35em;
+    left: 0;
+    z-index: 2;
+    width: 1.5em;
+    height: 1.5em;
+    padding: 0;
+    color: #aaa;
+}
+.wy-menu-vertical.tfx-tree li.tfx-parent.current > .tfx-item-toggle { color: #444; }
+.wy-menu-vertical.tfx-tree li.tfx-parent > a { padding-left: 1.8em; }
+.wy-menu-vertical.tfx-tree li.tfx-parent li.tfx-parent > a { padding-left: 2.8em; }
+.wy-menu-vertical.tfx-tree li.tfx-parent li.tfx-parent > .tfx-item-toggle { left: 1em; }
+.wy-menu-vertical.tfx-tree button:focus-visible { outline: 2px solid #8bd1dd; outline-offset: 2px; }
