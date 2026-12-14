@@ -43,8 +43,52 @@
     padding: 0;
     color: #aaa;
 }
-.wy-menu-vertical.tfx-tree li.tfx-parent.current > .tfx-item-toggle { color: #444; }
-.wy-menu-vertical.tfx-tree li.tfx-parent > a { padding-left: 1.8em; }
-.wy-menu-vertical.tfx-tree li.tfx-parent li.tfx-parent > a { padding-left: 2.8em; }
-.wy-menu-vertical.tfx-tree li.tfx-parent li.tfx-parent > .tfx-item-toggle { left: 1em; }
-.wy-menu-vertical.tfx-tree button:focus-visible { outline: 2px solid #8bd1dd; outline-offset: 2px; }
+/* Keep all expanded branches on the same dark palette. */
+.wy-menu-vertical.tfx-tree li,
+.wy-menu-vertical.tfx-tree li ul {
+    background: transparent !important;
+}
+.wy-menu-vertical.tfx-tree li > a {
+    color: #dedede !important;
+    background: transparent !important;
+    border: 0 !important;
+    padding: 0.45em 1em 0.45em 2.5rem !important;
+}
+.wy-menu-vertical.tfx-tree li > a:hover,
+.wy-menu-vertical.tfx-tree li > a:focus-visible {
+    color: #fff !important;
+    background: #494949 !important;
+}
+.wy-menu-vertical.tfx-tree li.current > a.current {
+    color: #fff !important;
+    background: #454545 !important;
+}
+/* Align first-level subsection text with the parent page title. */
+.wy-menu-vertical.tfx-tree li li > a {
+    padding-left: 2.5rem !important;
+    font-size: 0.95em;
+}
+.wy-menu-vertical.tfx-tree li li li > a {
+    padding-left: 3.5rem !important;
+}
+.wy-menu-vertical.tfx-tree li li li li > a {
+    padding-left: 4.5rem !important;
+}
+.wy-menu-vertical.tfx-tree li.tfx-parent > .tfx-item-toggle {
+    left: 1rem;
+    color: #c5c5c5 !important;
+}
+.wy-menu-vertical.tfx-tree li li li.tfx-parent > .tfx-item-toggle {
+    left: 2rem;
+}
+.wy-menu-vertical.tfx-tree li li li li.tfx-parent > .tfx-item-toggle {
+    left: 3rem;
+}
+.wy-menu-vertical.tfx-tree button:focus-visible {
+    outline: 2px solid #8bd1dd;
+    outline-offset: 2px;
+}
+.wy-menu-vertical.tfx-tree ul.tfx-branch {
+    padding-left: 0 !important;
+    margin-left: 0 !important;
+}
