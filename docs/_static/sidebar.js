@@ -4,7 +4,38 @@
         if (!menu || menu.classList.contains('tfx-tree')) return;
         let counter = 0;
 
-        function toggleFor(list, label, group) {
+        // Use a separate state for each documentation version and browser tab.
+        const options = window.DOCUMENTATION_OPTIONS || {};
+        const root = new URL(options.URL_ROOT ||
+            document.documentElement.dataset.url_root || './', document.baseURI);
+        const storageKey = `tfx-sidebar:${root.pathname}`;
+        const isHome = options.pagename === 'index' ||
+            location.pathname === root.pathname ||
+            location.pathname === new URL('index.html', root).pathname;
+        let state = Object.create(null);
+        try {
+            if (isHome) {
+                sessionStorage.removeItem(storageKey);
+            } else {
+                const saved = JSON.parse(sessionStorage.getItem(storageKey) || '{}');
+                if (saved && typeof saved === 'object') Object.assign(state, saved);
+            }
+        } catch (_) {
+            // Navigation still works when browser storage is unavailable.
+        }
+
+        function saveState() {
+            try {
+                sessionStorage.setItem(storageKey, JSON.stringify(state));
+            } catch (_) {}
+        }
+
+        function linkKey(link) {
+            const url = new URL(link.getAttribute('href'), document.baseURI);
+            return `item:${url.pathname.replace(/\/index\.html$/, '/')} ${url.hash}`;
+        }
+
+        function toggleFor(list, label, group, key) {
             const button = document.createElement('button');
             button.type = 'button';
             button.className = group ? 'tfx-group-toggle' : 'tfx-item-toggle';
@@ -22,10 +53,13 @@
                 button.setAttribute('aria-label', `${open ? 'Collapse' : 'Expand'} ${label}`);
                 icon.textContent = open ? '−' : '+';
             }
-            setOpen(false);
+            setOpen(state[key] === true);
             button.addEventListener('click', event => {
                 event.stopPropagation();
-                setOpen(button.getAttribute('aria-expanded') !== 'true');
+                const open = button.getAttribute('aria-expanded') !== 'true';
+                setOpen(open);
+                state[key] = open;
+                saveState();
             });
             return button;
         }
@@ -35,7 +69,7 @@
             const list = caption.nextElementSibling;
             if (!list || list.tagName !== 'UL') continue;
             const label = caption.textContent.trim();
-            caption.replaceChildren(toggleFor(list, label, true));
+            caption.replaceChildren(toggleFor(list, label, true, `group:${label}`));
         }
         // Keep links navigable, with a separate disclosure button to the left.
         for (const item of menu.querySelectorAll('li')) {
@@ -44,7 +78,7 @@
             if (!list || !link || !list.children.length) continue;
             const label = link.textContent.trim();
             item.classList.add('tfx-parent');
-            item.insertBefore(toggleFor(list, label, false), link);
+            item.insertBefore(toggleFor(list, label, false, linkKey(link)), link);
         }
         menu.classList.add('tfx-tree');
     }
