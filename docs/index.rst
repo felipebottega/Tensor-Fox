@@ -18,7 +18,7 @@ Tensor Fox
 
       pip install TensorFox
 
-   :doc:`tutorials/index` · :doc:`quickstart` · :doc:`installation` · :doc:`API reference <api/modules>` · `GitHub <https://github.com/felipebottega/Tensor-Fox>`_
+   :doc:`tutorials/index` · :doc:`quickstart` · :doc:`installation` · :doc:`API reference <api/TensorFox>` · `GitHub <https://github.com/felipebottega/Tensor-Fox>`_
 
 What can you do with Tensor Fox?
 --------------------------------
@@ -106,7 +106,7 @@ Documentation
    :caption: Reference
 
    api_guide
-   API reference <api/modules>
+   API reference <api/TensorFox>
    references
 
 About the project

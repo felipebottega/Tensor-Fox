@@ -1,6 +1,6 @@
 # API guide
 
-The generated {doc}`API reference <api/modules>` contains the current signatures and docstrings extracted from the code. This page is a map of the package intended to help users find the appropriate entry point without navigating every low-level routine.
+The generated {doc}`API reference <api/TensorFox>` contains the current signatures and docstrings extracted from the code. This page is a map of the package intended to help users find the appropriate entry point without navigating every low-level routine.
 
 ## Common tasks
 
@@ -42,6 +42,6 @@ Low-level routines may take preallocated output arrays or require specific layou
 
 ## Generated reference
 
-Open the {doc}`complete API reference <api/modules>` to browse functions by module, use the search box to locate a name, or consult the {ref}`general index <genindex>`. Each documented function includes its signature and a source link when available.
+Open the {doc}`complete API reference <api/TensorFox>` to browse functions by module, use the search box to locate a name, or consult the {ref}`general index <genindex>`. Each documented function includes its signature and a source link when available.
 
 The API pages are regenerated during each documentation build. Changes to user guides belong in `docs/`. Changes to API descriptions belong in the Python docstrings.
