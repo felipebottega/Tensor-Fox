@@ -70,7 +70,7 @@ def pca(X, p):
     p : Float
         Float between 0 and 1. The program compress the data so that 100*p % is retained. For example, if p = 0.90, then
         90 % of the data is retained after compression.
-
+        
     Returns
     -------
     X_new : 2D array
@@ -116,7 +116,7 @@ def prepare_data(X, p):
     p : Float
         Float between 0 and 1. The program compress the data so that 100*p % is retained. For example, if p = 0.90, then
         90 % of the data is retained after compression.
-
+        
     Returns
     -------
     X_bias : 2D array
@@ -716,7 +716,7 @@ def cpd_test(X_test, Y_test, W, U, mu=0, sigma=1):
 
     mu, sigma : float
         mu and sigma are such the normalized data is given by (X_test - mu)/sigma.
-
+        
     Returns
     -------
     accuracy : float
@@ -758,7 +758,7 @@ def cpd_predictions(X_test, W, U, mu=0, sigma=1):
 
     mu, sigma : float
         mu and sigma are such the normalized data is given by (X_test - mu)/sigma.
-
+        
     Returns
     -------
     predictions : 1D array
@@ -800,7 +800,7 @@ def simplify_model(W, r, options=None):
 
     options : class
         Set of options to be used in the CPD computation (see the Tensor Fox documentation for more details).
-
+        
     Returns
     -------
     new_W : float 4D-ndarray
@@ -836,9 +836,9 @@ def simplify_model(W, r, options=None):
 
 def create_sets(X, Y, num_samples, p, var_type, display):
     """
-    This function separates the inputs by class in a list called samples_per_class. If the number of inputs per
-    class is no equal, the program randomly select some inputs to be repeated in a certain class. This is done
-    so that all classes have the same number of elements.
+    This function separates the inputs by class in a list called samples_per_class. If the number of inputs per 
+    class is no equal, the program randomly select some inputs to be repeated in a certain class. This is done 
+    so that all classes have the same number of elements. 
     There is the option to add noise to these repeated inputs, so we can have a simple method of data augmentation
     to apply.
 
@@ -856,16 +856,16 @@ def create_sets(X, Y, num_samples, p, var_type, display):
 
     p : float
         Proportion of the noise with respect to the original data. For example, if p=0.1, then the noise added has
-        size less or equal than 10% of the size of the original data.
+        size less or equal than 10% of the size of the original data.  
 
     var_type : str
         This variable indicates the type or perturbation. In both cases we use uniform distribution to pick the
-        perturbations. The only possibilities considered are 'int' and 'float'. We remark that you should use float
+        perturbations. The only possibilities considered are 'int' and 'float'. We remark that you should use float 
         whenever the data is normalized.
 
     display : bool
         If True (default), the function shows the number of inputs for each class.
-
+        
     Returns
     -------
     X_new, Y_new : arrays
@@ -955,16 +955,16 @@ def data2tens(X, Y, num_samples=None, p=0, var_type='float', display=True):
 
     p : float
         Proportion of the noise with respect to the original data. For example, if p=0.1, then the noise added has
-        size less or equal than 10% of the size of the original data. Default is p=0, which means to not perturb.
+        size less or equal than 10% of the size of the original data. Default is p=0, which means to not perturb. 
 
     var_type : str
         This variable indicates the type or perturbation. In both cases we use uniform distribution to pick the
-        perturbations. The only possibilities considered are 'int' and 'float'. Default is 'float'. We remark that you
+        perturbations. The only possibilities considered are 'int' and 'float'. Default is 'float'. We remark that you 
         should use float whenever the data is normalized.
 
     display : bool
         If True (default), the function shows the number of inputs for each class.
-
+        
     Returns
     -------
     T : 3D array
@@ -996,7 +996,7 @@ def mlsvd_train(T, r, options=None):
     have that R3 = p, that is, the number of classes can't change), S_energy is the total energy retained after
     truncating the original MLSVD, U1 is a m x R1 matrix, U2 is a n x R2 matrix, U3 is a p x R3 matrix, sigma1 is a
     vector with the first R1 singular values of T1 (first unfolding), sigma2 is a vector with the first R2 singular
-    values of T2, sigma3 is a vector with the first R3 singular values of T3, rel_error = :math:`\\frac{\\|T-(U_1,U_2,U_3)\\cdot S\\|_F}{\\|T\\|_F}`
+    values of T2, sigma3 is a vector with the first R3 singular values of T3, rel_error = ‖ T - (U1, U2, U3)*S ‖ / ‖T‖
     is the relative error of the truncated MLSVD.
 
     Parameters
@@ -1009,9 +1009,9 @@ def mlsvd_train(T, r, options=None):
         specific truncation trunc_dims is passed, the parameter r is irrelevant.
 
     options : class
-        Options to the computation of the MLSVD. See more in the Tensor Fox documentation. If set to False, the default
+        Options to the computation of the MLSVD. See more in the Tensor Fox documentation. If set to False, the default 
         options are used.
-
+        
     Returns
     -------
     F : 3D array
@@ -1081,12 +1081,12 @@ def mlsvd_test(X_test, Y_test, F, U2, p, mu=0, sigma=1):
 
     p : Float
         Float between 0 and 1. The program compress the data so that 100*p % is retained. For example, if
-        p = 0.90, then 90 % of the data is retained after compression. This compression is used in each slice
+        p = 0.90, then 90 % of the data is retained after compression. This compression is used in each slice 
         of F to make the predictions.
 
     mu, sigma : float
         mu and sigma are such the normalized data is given by (X_test - mu)/sigma.
-
+        
     Returns
     -------
     accuracy : float
@@ -1128,12 +1128,12 @@ def mlsvd_predictions(X_test, F, U2, p, mu=0, sigma=1):
 
     p : Float
         Float between 0 and 1. The program compress the data so that 100*p % is retained. For example, if
-        p = 0.90, then 90 % of the data is retained after compression. This compression is used in each slice
+        p = 0.90, then 90 % of the data is retained after compression. This compression is used in each slice 
         of F to make the predictions.
 
     mu, sigma : float
         mu and sigma are such the normalized data is given by (X_test - mu)/sigma.
-
+        
     Returns
     -------
     predictions : 1D array

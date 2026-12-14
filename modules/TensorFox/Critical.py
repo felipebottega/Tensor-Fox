@@ -2004,7 +2004,7 @@ def open_fiber_run(path, stack):
 
 class CompressedFiberRecords:
     """
-    Temporary sorted NPY data stored as independent Zstandard frames on disk. The in-memory index maps record offsets to
+    Temporary sorted NPY data stored as independent Zstandard frames on disk. The in-memory index maps record offsets to 
     compressed file offsets. It is kept with the object for its entire lifetime, including retained-fiber reuse. The
     owning TemporaryDirectory manages the file; no file handle is kept open here.
     """
@@ -2026,7 +2026,7 @@ class CompressedFiberRecords:
 
 class _CompressedFiberReader:
     """
-    Read arbitrary record windows with at most one cached decoded frame. The index permits backward seeks for oversized
+    Read arbitrary record windows with at most one cached decoded frame. The index permits backward seeks for oversized 
     fibers without decompressing the preceding file. Adjacent windows reuse the last decoded frame.
     """
 
@@ -2239,9 +2239,9 @@ def fiber_destination(path, count, dtype, available=None):
 
 def merge_sorted_fibers(sources, destination, record_type, buffer_bytes=8*1024**2, profile=False):
     """
-    Merge compressed NPY runs using bounded reusable input and output buffers. Equal keys retain their original run
+    Merge compressed NPY runs using bounded reusable input and output buffers. Equal keys retain their original run 
     order. Outputs are compressed directly in RAM before writing to disk, or copied into a preallocated RAM array.
-    Independent output frames are compressed by a reusable thread pool, input reads, the stable merge and output writes
+    Independent output frames are compressed by a reusable thread pool, input reads, the stable merge and output writes 
     remain serial.
     """
 
@@ -2346,7 +2346,7 @@ def write_sorted_fiber_run(data, idxs, mode_col, other_cols, record_type, destin
 
 def fiber_record_type(idxs, L, dims=None):
     """
-    Choose the smallest supported coordinate type without scanning the tensor. When supplied, dims contains the
+    Choose the smallest supported coordinate type without scanning the tensor. When supplied, dims contains the 
     validated tensor dimensions. Otherwise, the integer dtype of the original coordinates provides a safe upper bound.
     Tensor values always remain float64.
     """
@@ -2363,7 +2363,7 @@ def fiber_record_type(idxs, L, dims=None):
 
 def fiber_merge_compression_workers(buffer_bytes):
     """
-    Limit CPU-only compression to Numba threads and useful output frames. Round up the byte ratio rather than rounding
+    Limit CPU-only compression to Numba threads and useful output frames. Round up the byte ratio rather than rounding 
     down an aligned buffer, so a 64 MiB window with a few alignment bytes removed can still use eight workers.
     A possible tiny extra frame is handled by the same pool.
     """
@@ -2390,9 +2390,9 @@ def fiber_merge_workspace(fan_in, buffer_bytes):
 
 def fiber_merge_plan(n_runs, record_type):
     """
-    Choose fan-in and aligned buffer size within the existing RAM budget. Use 10% of available RAM, capped at 4 GiB.
+    Choose fan-in and aligned buffer size within the existing RAM budget. Use 10% of available RAM, capped at 4 GiB. 
     Preserve the existing preference for fewer merge passes and account for all parallel compression contexts.
-    The workspace estimate grows monotonically with the buffer size, allowing a bounded binary search without a fixed
+    The workspace estimate grows monotonically with the buffer size, allowing a bounded binary search without a fixed 
     compression worker count.
     """
 
@@ -2425,7 +2425,7 @@ def fiber_merge_plan(n_runs, record_type):
 
 def sparse_norm_source(A, stack):
     """
-    Open the backing file of a shared memmap for independent block mappings. Ordinary arrays and private copy-on-write
+    Open the backing file of a shared memmap for independent block mappings. Ordinary arrays and private copy-on-write 
     mappings must be read in place.
     """
 
@@ -2444,7 +2444,7 @@ def sparse_norm_source(A, stack):
 @contextmanager
 def sparse_norm_block(A, source, start, stop):
     """
-    Map only the current block and release its mapping when the block is processed.
+    Map only the current block and release its mapping when the block is processed. 
     The original array and its mapping remain unchanged.
     """
 
@@ -2476,9 +2476,9 @@ def sparse_norm_block(A, source, start, stop):
 
 def sorted_fibers(data, idxs, mode, ordering, tempdir, profile=False, dims=None, first_key=None):
     """
-    Externally sort sparse entries by fiber keys for one unfolding mode. Independent runs are sorted in parallel using
+    Externally sort sparse entries by fiber keys for one unfolding mode. Independent runs are sorted in parallel using 
     the configured number of Numba threads. The total memory budget is shared by all workers and sorted records are
-    written in small Zstandard-compressed batches. The final sorted result stays uncompressed in RAM if it fits the
+    written in small Zstandard-compressed batches. The final sorted result stays uncompressed in RAM if it fits the 
     memory policy; otherwise it remains compressed on disk.
 
     Parameters
@@ -2499,7 +2499,7 @@ def sorted_fibers(data, idxs, mode, ordering, tempdir, profile=False, dims=None,
         Whether to report the times of run creation and external merging.
 
     dims : sequence of ints or None
-        Validated tensor dimensions, used to select the coordinate type of the temporary records. If None, the original
+        Validated tensor dimensions, used to select the coordinate type of the temporary records. If None, the original 
         coordinate dtype determines the type.
 
     first_key : int or None
@@ -3252,8 +3252,8 @@ def gram_stream_long_fiber(records, source, start, block_size, row_map, X, Y, ke
 
 def gram_active_matmat_out_of_core(records, row_map, X, block_size=1000000):
     """
-    Multiply the implicit Gram matrix by X using bounded windows of RAM, compressed disk records or legacy memmaps.
-    Oversized fibers use two bounded passes to preserve all cross terms. Parallel forward and backward products share X
+    Multiply the implicit Gram matrix by X using bounded windows of RAM, compressed disk records or legacy memmaps. 
+    Oversized fibers use two bounded passes to preserve all cross terms. Parallel forward and backward products share X 
     and Y.
     """
 

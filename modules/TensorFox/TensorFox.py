@@ -4,21 +4,21 @@ General Description
 Tensor Fox is a vast library of routines related to tensor problems. Since most tensor problems fall in the category
 of NP-hard problems, a great effort was made to make this library as efficient as possible. Some relevant routines and
 features of Tensor Fox are the following:
-
+ 
 - Canonical polyadic decomposition (CPD)
-
+ 
 - Multilinear singular value decomposition (MLSVD)
-
+ 
 - Multilinear rank
-
+ 
 - Rank estimate
-
+ 
 - Rank related statistics, including histograms
-
+ 
 - Rank related information about tensors and tensor spaces
-
+ 
 - CPD tensor train
-
+ 
 - High performance with parallelism
 
 References
@@ -81,15 +81,15 @@ def cpd(T, R, options=None):
     T : float array or list
         Objective tensor of order L. The following input formats are supported:
 
-        - Dense tensor: T is a multidimensional NumPy array containing all entries of the tensor. The dense MLSVD
+        - Dense tensor: T is a multidimensional NumPy array containing all entries of the tensor. The dense MLSVD 
           is used.
 
           .. code-block:: python
 
              cpd(T, R, options)
 
-        - Sparse tensor in memory: T = [data, idxs, dims], where data is a 1-D array of nonzero values, idxs is a
-          2-D array of zero-based integer coordinates with shape (nnz, L), and dims is a list, tuple or array
+        - Sparse tensor in memory: T = [data, idxs, dims], where data is a 1-D array of nonzero values, idxs is a 
+          2-D array of zero-based integer coordinates with shape (nnz, L), and dims is a list, tuple or array 
           containing the dimensions of the tensor. Each row idxs[i] contains the coordinates of the entry data[i].
           The in-memory sparse MLSVD is used.
 
@@ -98,7 +98,7 @@ def cpd(T, R, options=None):
              cpd([data, idxs, dims], R, options)
 
         - Sparse tensor in memory-mapped arrays: same format as above, but data and idxs are opened with mmap_mode='r'.
-          The out-of-core MLSVD is used, allowing tensors larger than RAM to be processed. The same memory-mapped
+          The out-of-core MLSVD is used, allowing tensors larger than RAM to be processed. The same memory-mapped 
           arrays can be reused for multiple CPD computations.
 
           .. code-block:: python
@@ -107,33 +107,33 @@ def cpd(T, R, options=None):
              idxs = np.load('idxs.npy', mmap_mode='r')
              cpd([data, idxs, dims], R, options)
 
-        - Sparse tensor in separate binary files: data, idxs and dims are stored in NumPy .npy files following the same
+        - Sparse tensor in separate binary files: data, idxs and dims are stored in NumPy .npy files following the same 
           format described above. The files are automatically memory-mapped and the out-of-core MLSVD is used.
 
           .. code-block:: python
 
              cpd(['data.npy', 'idxs.npy', 'dims.npy'], R, options)
 
-        - Sparse tensor in separate text files: the data file contains one value per line, the idxs file contains
-          L zero-based integer coordinates per line, and the dims file contains L whitespace-separated positive
-          integers. No header is needed. The files are automatically converted to temporary binary files and the
+        - Sparse tensor in separate text files: the data file contains one value per line, the idxs file contains 
+          L zero-based integer coordinates per line, and the dims file contains L whitespace-separated positive 
+          integers. No header is needed. The files are automatically converted to temporary binary files and the 
           out-of-core MLSVD is used. Text conversion can be time-consuming for large tensors.
 
           .. code-block:: python
 
              cpd(['data.txt', 'idxs.txt', 'dims.txt'], R, options)
 
-        - Sparse tensor in a single coordinate-value array: T = [data, dims, flag], where data is a NumPy array with
-          shape (nnz, L+1). The first L columns contain the coordinates and the last column contains the corresponding
-          values. Set flag=True for coordinates starting at index 1 and flag=False for coordinates starting at index 0.
-          The array is quickly converted to the standard sparse format through vectorized array operations and the
+        - Sparse tensor in a single coordinate-value array: T = [data, dims, flag], where data is a NumPy array with 
+          shape (nnz, L+1). The first L columns contain the coordinates and the last column contains the corresponding 
+          values. Set flag=True for coordinates starting at index 1 and flag=False for coordinates starting at index 0. 
+          The array is quickly converted to the standard sparse format through vectorized array operations and the 
           in-memory sparse MLSVD is used.
 
           .. code-block:: python
 
              cpd([data, dims, True], R, options)
 
-        - Sparse tensor in a single coordinate-value binary file: same coordinate-value format as above, but data is
+        - Sparse tensor in a single coordinate-value binary file: same coordinate-value format as above, but data is 
           stored in a NumPy .npy file. The file is automatically converted to the standard sparse format on disk and the
           out-of-core MLSVD is used. Binary conversion is considerably faster than text conversion. The flag is the same
           as explained above.
@@ -142,24 +142,24 @@ def cpd(T, R, options=None):
 
              cpd(['tensor.npy', dims, True], R, options)
 
-        - Sparse tensor in a single coordinate-value text file: same coordinate-value format as above, but each row is
-          stored as a line of whitespace-separated numbers. This includes the .tns format used by FROSTT, which uses
-          one-based coordinates. The file is automatically converted to the standard sparse format on disk and the
+        - Sparse tensor in a single coordinate-value text file: same coordinate-value format as above, but each row is 
+          stored as a line of whitespace-separated numbers. This includes the .tns format used by FROSTT, which uses 
+          one-based coordinates. The file is automatically converted to the standard sparse format on disk and the 
           out-of-core MLSVD is used. For large tensors, conversion may take longer than the CPD itself.
 
           .. code-block:: python
 
              cpd(['tensor.tns', dims, True], R, options)
 
-        In all sparse formats, dims can be provided directly as a list, tuple or array, or as a .npy or text file. File
-        paths can be given as strings or Path objects. Text files are not restricted to any particular filename
-        extension. In the standard sparse format [data, idxs, dims], binary files, text files and arrays can be
-        combined. The out-of-core MLSVD is used whenever data or idxs is provided as a file or memory-mapped array. A
+        In all sparse formats, dims can be provided directly as a list, tuple or array, or as a .npy or text file. File 
+        paths can be given as strings or Path objects. Text files are not restricted to any particular filename 
+        extension. In the standard sparse format [data, idxs, dims], binary files, text files and arrays can be 
+        combined. The out-of-core MLSVD is used whenever data or idxs is provided as a file or memory-mapped array. A 
         memory-mapped coordinate-value array also uses the out-of-core approach.
 
-        Coordinates must be unique and values must be finite. For out-of-core computations, sufficient disk space must
-        be available for external sorting by fibers and any required file conversion. The dense compressed core and the
-        compression matrices U must fit in RAM. Temporary files created by the computation are automatically deleted
+        Coordinates must be unique and values must be finite. For out-of-core computations, sufficient disk space must 
+        be available for external sorting by fibers and any required file conversion. The dense compressed core and the 
+        compression matrices U must fit in RAM. Temporary files created by the computation are automatically deleted 
         afterward.
 
     R : int
@@ -184,13 +184,13 @@ def cpd(T, R, options=None):
           Tolerance criterion to stop the iteration process of the dGN function. Let T^(k) be the approximation at
           the k-th iteration, with corresponding CPD w^(k) in vectorized form. The program stops if
 
-          1. :math:`\\frac{\\|T-T^{(k)}\\|_F}{\\|T\\|_F}` < tol
+          1. ‖T - T^(k)‖ / ‖T‖ < tol
 
-          2. :math:`\\|w^{(k-1)}-w^{(k)}\\|` < tol_step
+          2. ‖ w^(k-1) - w^(k) ‖ < tol_step
 
-          3. :math:`\\left|\\frac{\\|T-T^{(k-1)}\\|_F}{\\|T\\|_F}-\\frac{\\|T-T^{(k)}\\|_F}{\\|T\\|_F}\\right|` < tol_improv
+          3. │ ‖T - T^(k-1)‖ / ‖T‖ - ‖T - T^(k)‖ / ‖T‖ │ < tol_improv
 
-          4. :math:`\\|\\nabla F(w^{(k)})\\|` < tol_grad, where F(w^(k)) = :math:`\\tfrac12\\|T-T^{(k)}\\|_F^2`
+          4. ‖ grad F(w^(k)) ‖ < tol_grad, where F(w^(k)) = 1/2 ‖T - T^(k)‖^2
 
         - **tol_jump** (float)
 
@@ -260,7 +260,7 @@ def cpd(T, R, options=None):
         - **tol_mlsvd** (float)
 
           Tolerance criterion for the truncation. The idea is to obtain a truncation (U_1,...,U_L)*S such that
-          :math:`\\frac{\\|T-(U_1,\\ldots,U_L)\\cdot S\\|_F}{\\|T\\|_F}` < tol_mlsvd. Default is 1e-16. If tol_mlsvd = -1 the program uses the original
+          ‖T - (U_1,...,U_L)*S‖ / ‖T‖ < tol_mlsvd. Default is 1e-16. If tol_mlsvd = -1 the program uses the original
           tensor, so the computation of the MLSVD is not performed.
 
         - **trunc_dims** (0 or list of ints)
@@ -298,7 +298,7 @@ def cpd(T, R, options=None):
 
           This parameter is used to fix the norm of the factor matrices of the CPD. Suppose T is a third tensor and
           X^(k), Y^(k), Z^(k) the approximated CPD at iteration k. If one set factors_norm=2, for example, then
-          :math:`\\|X^{(k)}\\|=\\|Y^{(k)}\\|=\\|Z^{(k)}\\|=2` for all k.
+          ‖X^(k)‖ = ‖Y^(k)‖ = ‖Z^(k)‖ = 2 for all k.
 
         - **trials** (int)
 
@@ -365,7 +365,7 @@ def cpd(T, R, options=None):
         its default value automatically. For a tutorial about the options, check the Tensor Fox tutorial at
 
         https://github.com/felipebottega/Tensor-Fox/tree/master/tutorial
-
+    
 
     Returns
     -------
@@ -373,7 +373,7 @@ def cpd(T, R, options=None):
         The factors matrices which corresponds to an approximate CPD for T.
 
     final_outputs : list of classes
-        Each tricpd and bicpd call gives a output class with all sort of information about the computations. The list
+        Each tricpd and bicpd call gives a output class with all sort of information about the computations. The list 
         'final_outputs' contains all these classes.
     """ 
 
@@ -597,8 +597,8 @@ def cpd(T, R, options=None):
 
 def highcpd(T, R, options):
     """
-    This function makes the calls in order to compute the tensor train of T and obtain the final CPD from it. It is
-    important to realize that this function is limited to tensor where each one of its factors is a full rank matrix.
+    This function makes the calls in order to compute the tensor train of T and obtain the final CPD from it. It is 
+    important to realize that this function is limited to tensor where each one of its factors is a full rank matrix. 
     In particular, the rank R must be smaller than all dimensions of T.
     """     
 
@@ -665,13 +665,13 @@ def highcpd(T, R, options):
 def tricpd(T, R, options):
     """
     Given a tensor T and a rank R, this function computes an approximated CPD of T with rank R. This function is called
-    when the user sets method = 'dGN' or 'als'. The name 'tricpd' is just a remnant of older versions of Tensor Fox
-    which were limited to third order tensors. This function is able to handle high order tensors.
+    when the user sets method = 'dGN' or 'als'. The name 'tricpd' is just a remnant of older versions of Tensor Fox 
+    which were limited to third order tensors. This function is able to handle high order tensors. 
 
     Parameters
     ----------
     T : float array
-
+    
     R : int
 
     options : class
@@ -688,7 +688,7 @@ def tricpd(T, R, options):
         - **accuracy**: the accuracy of the solution, which is defined by the formula 100*(1 - rel_error). 0 means 0% of
           accuracy (worst case) and 100 means 100% of accuracy (best case).
 
-        - **rel_error**: relative error :math:`\\frac{\\|T-T_{\\mathrm{approx}}\\|_F}{\\|T\\|_F}` of the approximation computed.
+        - **rel_error**: relative error ‖T - T_approx‖/‖T‖ of the approximation computed.
 
         - **step_sizes**: array with the distances between consecutive computed points at each iteration.
 
@@ -1126,10 +1126,10 @@ def find_rank(T, options=None, plot=True, trials=3, step=1, tol=1e-14, Rmax=None
     This function computes several approximations of T for r = 1...max rank. These computations will be used to
     determine the (most probable) rank of T. The function also returns an array `errors_per_rank` with the relative
     errors for each rank computed. It is relevant to say that the rank r computed can also be the `border rank` of T,
-    not the actual rank. The idea is that the minimum of :math:`\\|T-T_{\\mathrm{approx}}\\|_F`, for each rank r, stabilizes when T_approx has
+    not the actual rank. The idea is that the minimum of ‖T - T_approx‖, for each rank r, stabilizes when T_approx has
     the same rank as T. This function also plots the graph of the errors so the user are able to visualize the moment
     when the error stabilizes.
-
+    
     Parameters
     ----------
     T : float array or list
@@ -1151,14 +1151,14 @@ def find_rank(T, options=None, plot=True, trials=3, step=1, tol=1e-14, Rmax=None
 
     Rmax : int
         Maximum value to test. If None (default), If it is None, the theoretical maximum will be calculated.
-
+            
     Returns
     -------
     final_rank : int
         The best computed rank of T.
 
     errors_per_rank : float 1D array
-        The error :math:`\\frac{\\|T-T_{\\mathrm{approx}}\\|_F}{\\|T\\|_F}` computed for each rank.
+        The error ‖T - T_approx‖/‖T‖ computed for each rank.
     """
     
     # Verify if T is sparse, in which case it will be given as a list with the data.
@@ -1297,13 +1297,15 @@ def find_mlsvd(T, options=None, plot=True, trials=3, step=1, tol=1e-14, Rmax=Non
     Rmax : int
         Maximum value to test. If None (default), If it is None, the theoretical maximum will be calculated.
 
+    The return values are int(final_svd_n_components), error_per_svd_n_components, S, U, sigmas, ordering.
+
     Returns
     -------
     final_svd_n_components : int
         The selected svd_n_components associated to T.
 
     error_per_svd_n_components : float 1-D array
-        The error :math:`\\frac{\\|T-(U_1,\\ldots,U_L)\\cdot S\\|_F}{\\|T\\|_F}` computed for each svd_n_components.
+        The error ‖T - (U_1, ..., U_L)*S‖/‖T‖ computed for each svd_n_components.
 
     S : array
         The best core tensor computed for the selected svd_n_components.
@@ -1477,7 +1479,7 @@ def find_mlsvd(T, options=None, plot=True, trials=3, step=1, tol=1e-14, Rmax=Non
 
 def stats(T, R, options=None, num_samples=100):
     """
-    This function makes several calls of the Gauss-Newton function with random initial points. Each call turns into a
+    This function makes several calls of the Gauss-Newton function with random initial points. Each call turns into a 
     sample to recorded so we can make statistics estimate. By default this functions takes 100 samples to analyze. The
     user may choose the number of samples the program makes, but the computational time may be very costly. Also, the
     user may choose the maximum number of iterations and the tolerance to be used in each Gauss-Newton function. The
@@ -1487,7 +1489,7 @@ def stats(T, R, options=None, num_samples=100):
 
     - The number of steps used in each trial.
 
-    - The relative error :math:`\\frac{\\|T-T_{\\mathrm{approx}}\\|_F}{\\|T\\|_F}` obtained in each trial.
+    - The relative error ‖T - T_approx‖/‖T‖ obtained in each trial.
 
 
     Parameters
@@ -1502,7 +1504,7 @@ def stats(T, R, options=None, num_samples=100):
 
     num_samples : int
         Total of CPDs we want to compute to make statistics. Default is 100.
-
+        
     Returns
     -------
     times, steps, errors : arrays
@@ -1723,8 +1725,8 @@ def foxit(T, R, options=None, bestof=1):
 
 def warmup(L):
     """
-    Compile the CPD routines used by Tensor Fox with small inputs. L can be an integer or a list of integers between 3
-    and 12.
+    Compile the CPD routines used by Tensor Fox with small inputs. L can be an integer or a list of integers between 3 
+    and 12. 
     """
 
     orders = [L] if isinstance(L, (int, np.integer)) else L

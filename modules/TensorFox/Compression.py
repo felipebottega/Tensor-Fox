@@ -12,7 +12,7 @@ References
 
 - N. Vannieuwenhoven, R. Vandebril, and K. Meerbergen, A new truncation strategy for the higher-order singular value
   decomposition, SIAM J. Sci. Comput. 34 (2012), no. 2, A1027-A1052.
-
+   
 - https://en.wikipedia.org/wiki/Higher-order_singular_value_decomposition#Computation
 
 - N. Halko, P. Martinsson, and J. Tropp. Finding structure with randomness: probabilistic algorithms for constructing
@@ -55,11 +55,11 @@ def mlsvd(T, Tsize, R, options, ordering=None):
     Parameters
     ----------
     T : float array or list
-        Tensor in coordinates, or sparse tensor T = [data, idxs, dims].
-        For out-of-core MLSVD, data and idxs must be NumPy .npy arrays opened with np.load(path, mmap_mode='r'). The
-        array data has shape (nnz,) and floating-point values, idxs has shape (nnz, L) and contains zero-based integer
-        indices, one unique coordinate row per nonzero tensor entry. dims is a small sequence of L positive integers.
-        data[i] is the value at coordinate idxs[i, :]. Both disk-backed arrays may have arbitrary entry order. Temporary
+        Tensor in coordinates, or sparse tensor T = [data, idxs, dims]. 
+        For out-of-core MLSVD, data and idxs must be NumPy .npy arrays opened with np.load(path, mmap_mode='r'). The 
+        array data has shape (nnz,) and floating-point values, idxs has shape (nnz, L) and contains zero-based integer 
+        indices, one unique coordinate row per nonzero tensor entry. dims is a small sequence of L positive integers. 
+        data[i] is the value at coordinate idxs[i, :]. Both disk-backed arrays may have arbitrary entry order. Temporary 
         disk files are used to group fibers, while the factor matrices and dense compressed core remain in RAM.
 
     Tsize : float
@@ -72,8 +72,8 @@ def mlsvd(T, Tsize, R, options, ordering=None):
         Class with the parameters previously defined.
 
     ordering : sequence of ints or None
-        Physical column indices in idxs corresponding to the logical tensor modes. This parameter is mandatory for
-        out-of-core sparse tensors. If the modes have not been reordered, use ordering=np.arange(len(dims)). This
+        Physical column indices in idxs corresponding to the logical tensor modes. This parameter is mandatory for 
+        out-of-core sparse tensors. If the modes have not been reordered, use ordering=np.arange(len(dims)). This 
         parameter is ignored for dense and in-memory sparse tensors.
 
     Returns
@@ -339,8 +339,8 @@ def compute_svd(Tl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, L, l, svd_n_com
         Explicit number of singular components. Overrides the rank heuristic.
 
     fallback_ranks : list
-         Compression ranks to use when the original MLSVD rank heuristic exceeds the available memory budget. An empty
-         list means that the original heuristic is used. Ignored when svd_n_components is explicitly specified by the
+         Compression ranks to use when the original MLSVD rank heuristic exceeds the available memory budget. An empty 
+         list means that the original heuristic is used. Ignored when svd_n_components is explicitly specified by the 
          user.
 
     Returns
@@ -405,7 +405,7 @@ def clean_compression(U, sigma, Vt, tol_mlsvd, L):
 
     tol_mlsvd : float
         Tolerance criterion for the truncation. The idea is to obtain a truncation (U_1,...,U_L)*S such that
-        :math:`\\frac{\\|T-(U_1,\\ldots,U_L)\\cdot S\\|_F}{\\|T\\|_F}` < tol_mlsvd.
+        ‖T - (U_1,...,U_L)*S‖ / ‖T‖ < tol_mlsvd.
 
     L : int
         Number of modes of the original tensor.
@@ -416,7 +416,7 @@ def clean_compression(U, sigma, Vt, tol_mlsvd, L):
         Arrays of the SVD after truncation.
 
     dim : int
-        New dimension size after truncation.
+        New dimension size after truncation. 
     """    
 
     # INITIALIZE RELEVANT VARIABLES.
@@ -448,7 +448,7 @@ def safe_sparse_dot(a, b):
     a : array or sparse matrix
 
     b : array or sparse matrix
-
+    
     Returns
     -------
     dot_product : array or sparse matrix
@@ -562,7 +562,7 @@ def randomized_svd(M, n_components, n_oversamples=10, n_iter='auto', transpose='
         Whether the power iterations are normalized with step-by-step
         QR factorization (the slowest but most accurate), 'none'
         (the fastest but numerically unstable when `n_iter` is large, e.g.
-        typically 5 or larger). The 'auto' mode applies no normalization
+        typically 5 or larger). The 'auto' mode applies no normalization 
         if `n_iter` <= 2.
 
         .. versionadded:: 0.18
@@ -784,8 +784,8 @@ def randomized_gram_eigh(records, row_map, nactive, k, seed, active_rows=None, d
     """
     Approximate the leading eigenpairs of the active unfolding Gram matrix.
 
-    The algorithm uses a randomized range finder with 10 oversampling vectors and 2 power iterations, followed by the
-    Rayleigh-Ritz projection. These parameters follow those of the original randomized SVD in Tensor Fox. Every Gram
+    The algorithm uses a randomized range finder with 10 oversampling vectors and 2 power iterations, followed by the 
+    Rayleigh-Ritz projection. These parameters follow those of the original randomized SVD in Tensor Fox. Every Gram 
     multiplication processes the sparse fibers in one pass.
 
     Parameters
@@ -938,15 +938,15 @@ def mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=Non
         Dimensions of the tensor in logical mode order.
 
     R : int
-         Reference rank used to determine the number of singular components computed in each mode. For sparse tensors,
+         Reference rank used to determine the number of singular components computed in each mode. For sparse tensors, 
          the multilinear rank may exceed R.
 
     options : class
         Options from make_options, including truncation parameters and out_of_core_tempdir for intermediate files.
 
     fallback_ranks : list
-         Compression ranks to use when the original MLSVD rank heuristic exceeds the available memory budget. An empty
-         list means that the original heuristic is used. Ignored when svd_n_components is explicitly specified by the
+         Compression ranks to use when the original MLSVD rank heuristic exceeds the available memory budget. An empty 
+         list means that the original heuristic is used. Ignored when svd_n_components is explicitly specified by the 
          user.
 
     ordering : sequence of ints or None
@@ -961,7 +961,7 @@ def mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=Non
         Orthogonal compression matrices in logical mode order.
 
     sigmas : list of float 1-D arrays
-        Singular values for compressed modes. Uncompressed modes contain NaNs, since their singular values are not
+        Singular values for compressed modes. Uncompressed modes contain NaNs, since their singular values are not 
         computed.
     """
 

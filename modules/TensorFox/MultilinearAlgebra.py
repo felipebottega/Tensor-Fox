@@ -48,8 +48,8 @@ _CORE_PLAN_MARGIN = 1.35
 
 
 def multilin_mult_cpd(U, W, dims):
-    """
-    Performs the multilinear multiplication (U[0],...,U[L-1])*(W[0], ..., W[L-1])*I = (U[0]*W[0],...,U[L-1]*W[L-1])*I,
+    """    
+    Performs the multilinear multiplication (U[0],...,U[L-1])*(W[0], ..., W[L-1])*I = (U[0]*W[0],...,U[L-1]*W[L-1])*I, 
     where I.shape = dims = (W[0].shape[1],...,W[L-1].shape[1]) are the size of the columns of the W's.
 
     Parameters
@@ -80,10 +80,10 @@ def multilin_mult_cpd(U, W, dims):
 
 
 def multilin_mult(UT, T1, dims):
-    """
-    Performs the multilinear multiplication (U[0]^T,...,U[L-1]^T)*T, where U[i]^T is the transpose of U[i],
+    """    
+    Performs the multilinear multiplication (U[0]^T,...,U[L-1]^T)*T, where U[i]^T is the transpose of U[i], 
     dims = T.shape. We need the first unfolding T1 of T to start the computations. To understand better why
-    the method to obtain S works you can read example 2.1.13 in the PhD Thesis mentioned above.
+    the method to obtain S works you can read example 2.1.13 in the PhD Thesis mentioned above. 
 
     Parameters
     ----------
@@ -119,8 +119,8 @@ def multilin_mult(UT, T1, dims):
             
 def sparse_multilin_mult(UT, data, idxs, dims, profile=False):
     """
-    Performs the multilinear multiplication (U[0]^T,...,U[L-1]^T)*T, where U[i]^T is the transpose of U[i],
-    dims = T.shape and T is sparse.
+    Performs the multilinear multiplication (U[0]^T,...,U[L-1]^T)*T, where U[i]^T is the transpose of U[i], 
+    dims = T.shape and T is sparse. 
 
     Parameters
     ----------
@@ -152,14 +152,14 @@ def multirank_approx(T, multi_rank, options):
     """
     This function computes an approximation of T with multilinear rank = multi_rank. Truncation the core tensor of the
     MLSVD doesn't gives the best low multirank approximation, but gives very good approximations.
-
+    
     Parameters
     ----------
     T : float array
 
     multi_rank : list of int
         The desired low multilinear rank.
-
+        
     Returns
     -------
     T_approx : float array
@@ -191,8 +191,8 @@ def multirank_approx(T, multi_rank, options):
 @njit(nogil=True)
 def kronecker(A, B):
     """
-    Computes the Kronecker product between A and B. We must have M.shape = (a1*b1, a2*b2), where A.shape = (a1, a2) and
-    B.shape = (b1, b2).
+    Computes the Kronecker product between A and B. We must have M.shape = (a1*b1, a2*b2), where A.shape = (a1, a2) and 
+    B.shape = (b1, b2). 
     """
 
     a1, a2 = A.shape
@@ -209,7 +209,7 @@ def kronecker(A, B):
 @njit(nogil=True, parallel=True)
 def khatri_rao(A, B, M):
     """
-    Computes the Khatri-Rao product between A and B. We must have M.shape = (a1*b1, a2), where A.shape = (a1, a2) and
+    Computes the Khatri-Rao product between A and B. We must have M.shape = (a1*b1, a2), where A.shape = (a1, a2) and 
     B.shape = (b1, b2), with a2 == b2. This function makes the computation of A ⊙ B row by row, starting at the top.
     """
 
@@ -352,9 +352,9 @@ def khatri_rao_factors(factors):
 
 def compute_error(T, Tsize, S, U, dims, use_multilin_mult=False):
     """
-    Compute relative error between T and (U_1,...,U_L)*S, where dims is the shape of S.
-    In the sparse case and big tensors, the functions uses the fast method: the squared relative error equals
-    :math:`\\frac{\\|T\\|_F^2-\\|S\\|_F^2}{\\|T\\|_F^2}` for orthonormal compression factors.
+    Compute relative error between T and (U_1,...,U_L)*S, where dims is the shape of S. 
+    In the sparse case and big tensors, the functions uses the fast method: the squared relative error equals 
+    (‖T‖^2 - ‖S‖^2)/‖T‖^2 for orthonormal compression factors.
     """
 
     if use_multilin_mult:
@@ -465,8 +465,8 @@ def forward_error(orig_factors, approx_factors):
     Let T = T_1 + T_2 + ... + T_R be the decomposition of T as sum of rank-1 terms and let
     T_approx = T_approx_1 + T_approx_2 + ... + T_approx_R be the decomposition of T_approx as sum of R terms. Supposedly
     T_approx is obtained after the cpd function call. The ordering of the rank-1 terms of T_approx can be permuted freely
-    without changing the tensor. While :math:`\\|\\operatorname{cpd2tens}(T)-\\operatorname{cpd2tens}(T_{\\mathrm{approx}})\\|_F` is the backward error of the CPD computation
-    problem, we have that :math:`\\min_{s\\in S_R}\\sqrt{\\sum_{r=1}^R\\|T_r-T_{\\mathrm{approx},s(r)}\\|_F^2}` is the forward error of
+    without changing the tensor. While ‖cpd2tens(T) - cpd2tens(T_approx)‖ is the backward error of the CPD computation
+    problem, we have that min_s sqrt( ‖T_1 - T_approx_s(1)‖^2 + ... + ‖T_R - T_approx_s(R)‖^2 ) is the forward error of
     the problem, where s is an element of the permutation group S_R.
 
     Parameters
@@ -569,7 +569,7 @@ def cpd_error_lower_bound(S, R):
 
 def estimate_cpd_error(Tsize, sigmas, R, dims):
     """
-    Estimates the lower bound for the relative error of a rank-R CPD using the singular values computed during the
+    Estimates the lower bound for the relative error of a rank-R CPD using the singular values computed during the 
     MLSVD. This estimate is not a rigorous lower bound when sequential compression or approximate SVDs are used.
     Numerical cancellation may produce inaccurate estimates near the square root of machine precision.
 
@@ -626,12 +626,12 @@ def sparse_dot(A):
     Before performing the multiplication, the function removes all empty columns of A by remapping the indices of its
     nonzero entries to a consecutive range. This produces a smaller matrix B such that B * B.T = A * A.T.
 
-    This compression is particularly useful for sparse tensor unfoldings, which may have an extremely large number of
-    columns but relatively few nonzero entries. By eliminating empty columns, the function avoids excessive memory
+    This compression is particularly useful for sparse tensor unfoldings, which may have an extremely large number of 
+    columns but relatively few nonzero entries. By eliminating empty columns, the function avoids excessive memory 
     allocation during SciPy's sparse matrix multiplication.
 
-    The resulting Gram matrix is returned in CSR format, preserving its sparsity. However, the Gram matrix itself may
-    be dense if many rows of A share nonzero column positions. In that case, memory consumption can still grow
+    The resulting Gram matrix is returned in CSR format, preserving its sparsity. However, the Gram matrix itself may 
+    be dense if many rows of A share nonzero column positions. In that case, memory consumption can still grow 
     quadratically with the number of rows.
 
     Parameters

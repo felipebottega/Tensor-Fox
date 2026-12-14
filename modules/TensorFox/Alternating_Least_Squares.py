@@ -18,7 +18,7 @@ import TensorFox.MultilinearAlgebra as mlinalg
 
 def als(T, factors, R, options, is_bicpd=False):
     """
-    This function uses the ALS method to compute an approximation of T with rank R.
+    This function uses the ALS method to compute an approximation of T with rank R. 
 
     Parameters
     ----------
@@ -32,7 +32,7 @@ def als(T, factors, R, options, is_bicpd=False):
 
     options : class
         See the function cpd for more information about the options available.
-
+    
     Returns
     -------
     factors : list of float 2-D array
@@ -42,7 +42,7 @@ def als(T, factors, R, options, is_bicpd=False):
         Distance between the computed points at each iteration.
 
     errors : float 1-D array
-        Error of the computed approximating tensor at each iteration.
+        Error of the computed approximating tensor at each iteration. 
 
     improv : float 1-D array
         Improvement of the error at each iteration. More precisely, the difference between the relative error of the
@@ -233,8 +233,8 @@ def als(T, factors, R, options, is_bicpd=False):
 
 def als_iteration(T, factors, fix_mode):
     """
-    Computes one ALS iteration by contracting two groups of modes of T. The factors are updated sequentially, and the
-    contraction associated with each group is reused throughout its updates. The Gram matrix of a Khatri-Rao product is
+    Computes one ALS iteration by contracting two groups of modes of T. The factors are updated sequentially, and the 
+    contraction associated with each group is reused throughout its updates. The Gram matrix of a Khatri-Rao product is 
     computed as the Hadamard product of the individual Gram matrices.
 
     Parameters

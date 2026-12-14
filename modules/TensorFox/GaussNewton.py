@@ -57,7 +57,7 @@ def dGN(T, factors, R, options):
         Distance between the computed points at each iteration.
 
     errors : float 1-D array
-        Error of the computed approximating tensor at each iteration.
+        Error of the computed approximating tensor at each iteration. 
 
     improv : float 1-D array
         Improvement of the error at each iteration. More precisely, the difference between the relative error of the
@@ -693,8 +693,8 @@ def update_delta(delta, gain_ratio, step_size):
 
 
 def gramians(factors, Gr, P1, P2):
-    """
-    Computes all Gramian matrices of the factor matrices. Also it computes all Hadamard products between the
+    """ 
+    Computes all Gramian matrices of the factor matrices. Also it computes all Hadamard products between the 
     different Gramians.
     """
 
@@ -786,7 +786,7 @@ def precond(Gamma, P1, M, damp, dims, sum_dims):
     """
     This function constructs a preconditioner in order to accelerate the Conjugate Gradient function. It is a diagonal
     preconditioner designed to make Jf^T*J + damp*Gamma a unit diagonal matrix. Since the matrix is diagonally dominant,
-    the result will be close to the identity matrix (the equalize function does that). Therefore, it will have its
+    the result will be close to the identity matrix (the equalize function does that). Therefore, it will have its 
     eigenvalues clustered together.
     """
 

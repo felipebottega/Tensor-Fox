@@ -69,8 +69,8 @@ def check_memory(required_bytes, operation):
 
 
 def consistency(R, dims, options):
-    """
-    This function checks the validity of rank and dimensions before anything is done in the program.
+    """ 
+    This function checks the validity of rank and dimensions before anything is done in the program. 
     """
 
     L = len(dims)
@@ -129,8 +129,8 @@ def consistency(R, dims, options):
 
 
 def tens2matlab(T, filename):
-    """
-    This function creates a matlab file containing the tensor T. The parameter filename should be a string.
+    """ 
+    This function creates a matlab file containing the tensor T. The parameter filename should be a string. 
     Note that it is not necessary to include the extension of the file.
     """
     
@@ -142,8 +142,8 @@ def tens2matlab(T, filename):
 
 def sort_dims(T):
     """
-    Change the axis of T in decreasing order. This can speed up the mlsvd function. For memory-mapped sparse arrays,
-    only the dimensions are reordered, the MLSVD uses the returned ordering to read the coordinate columns in blocks
+    Change the axis of T in decreasing order. This can speed up the mlsvd function. For memory-mapped sparse arrays, 
+    only the dimensions are reordered, the MLSVD uses the returned ordering to read the coordinate columns in blocks 
     without copying idxs.
     """
     
@@ -284,8 +284,8 @@ def sparse_norm_out_of_core(data, idxs, dims):
 
 def sparse_residual_out_of_core(data, idxs, dims, Tsize, factors):
     """
-    Compute the relative error between a sparse tensor and its CPD, including both zero and nonzero entries. The
-    computation is performed in blocks without explicitly storing the approximated tensor, allowing the original tensor
+    Compute the relative error between a sparse tensor and its CPD, including both zero and nonzero entries. The 
+    computation is performed in blocks without explicitly storing the approximated tensor, allowing the original tensor 
     to be stored on disk.
 
     Parameters
@@ -471,7 +471,7 @@ def make_final_outputs(num_steps, rel_error, accuracy, outputs, options):
 
 def make_options(options=None):
     """
-    This function constructs the whole class of options based on the options the user requested.
+    This function constructs the whole class of options based on the options the user requested. 
     This is the format read by the program.
 
     Some observations about the CG parameters:
@@ -601,7 +601,7 @@ def make_options(options=None):
 
 def tt_core(V, dims, r1, r2, l):
     """
-    Computes one core of the CPD Tensor Train (cpdtt) via truncated randomized SVD, using k >= r2 singular components
+    Computes one core of the CPD Tensor Train (cpdtt) via truncated randomized SVD, using k >= r2 singular components 
     for improved accuracy and retaining only r2.
     """
 
@@ -642,7 +642,7 @@ def tt_core(V, dims, r1, r2, l):
 
 def tt_error(T, G, dims, L):
     """
-    Given a tensor T and a computed CPD Tensor Train G = (G1,...,GL), this function computes the error between T and the
+    Given a tensor T and a computed CPD Tensor Train G = (G1,...,GL), this function computes the error between T and the 
     tensor associated to G.
     """
 
@@ -855,9 +855,9 @@ def gen_rand_tensor(dims, R, noise=0):
 def gen_rand_sparse_tensor(dims, R, nnz):
     """
     This function generates a sparse random rank-R tensor T of shape (dims[0], dims[1], ..., dims[L-1]), where L is the
-    order of T. Each factor matrix of T is a sparse matrix of shape (dims[l], R) such that its entries are drawn from
+    order of T. Each factor matrix of T is a sparse matrix of shape (dims[l], R) such that its entries are drawn from 
     the standard Gaussian distribution (mean zero and variance one). The sparse representation of the factors matrices
-    (orig_factors) is given by a dictionary where the keys are the coordinates associated to the nonzero values of the
+    (orig_factors) is given by a dictionary where the keys are the coordinates associated to the nonzero values of the 
     matrix. T is given in the sparse format [data, idxs, dims] as described in the cpd function.
 
     Parameters
@@ -945,7 +945,7 @@ def sparse2txt(idxs, data, filename, start=1):
     """
     Converts a sparse tensor in text format and saves it. The format is such that
     each row contains a sequence of the index values and the tensor value.
-
+    
     Parameters
     ----------
     idxs, data : float 1-D arrays
