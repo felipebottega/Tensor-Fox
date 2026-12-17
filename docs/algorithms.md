@@ -17,7 +17,7 @@ The main workflow, adapted from Figure 4.1 of the author's thesis. The sparse an
 5. Uncompress the factor matrices and restore the original mode order. For dense dGN/ALS, an optional refinement can operate in the original space.
 6. Evaluate the approximation error.
 
-If the compression matrices are $\widetilde{\mathbf{U}}^{(\ell)}$ and the core has factor matrices $\mathbf{W}^{(\ell)}$, the uncompressed factor matrices are $\widetilde{\mathbf{W}}^{(\ell)}=\widetilde{\mathbf{U}}^{(\ell)}\mathbf{W}^{(\ell)}$, as in Section 4.1.4 of the thesis. This avoids repeatedly solving the optimization problem in all original dimensions.
+If the MLSVD factor matrices are $\widetilde{\mathbf{U}}^{(\ell)}$ and the core CPD factor matrices are $\mathbf{W}^{(\ell)}$, the uncompressed CPD factor matrices are $\widetilde{\mathbf{W}}^{(\ell)}=\widetilde{\mathbf{U}}^{(\ell)}\mathbf{W}^{(\ell)}$, as in Section 4.1.4 of the thesis. This avoids repeatedly solving the optimization problem in all original dimensions.
 
 ## Damped Gauss-Newton (dGN)
 

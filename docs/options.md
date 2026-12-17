@@ -27,7 +27,7 @@ The settings above illustrate more demanding stopping thresholds, not a universa
 | `tol_improv` | `1e-6` | Threshold for change in the error. |
 | `tol_grad` | `1e-6` | Gradient-norm threshold. |
 | `tol_jump` | `10` | Controls rejection of steps with excessive residual growth and use of fallback steps. |
-| `initialization` | `'random'` | Also accepts `'smart'`, `'smart_random'` or a list of initial factors. |
+| `initialization` | `'random'` | Also accepts `'smart'`, `'smart_random'` or a list of initial CPD factor matrices. |
 
 A solver may stop even if the target relative error is not attained, for instance because an improvement threshold is met or the iteration limit is reached. Do not interpret `tol` as an accuracy guarantee. For small dGN problems with $R\sum_\ell \widetilde R_\ell\le1000$ in the working (possibly compressed) space, the implementation sets the residual tolerance to `1e-16` and the step, improvement and gradient tolerances to zero. Check the actual residual rather than assuming that the supplied tolerances are always used unchanged.
 

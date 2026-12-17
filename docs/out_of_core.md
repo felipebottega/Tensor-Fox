@@ -59,7 +59,7 @@ $$
 8R\sum_\ell I_\ell\ \text{bytes (final factors)}.
 $$
 
-Compression matrices, linear-solver workspaces, sorted sparse buffers, other intermediates and the Python runtime require additional memory. For the basis matrices alone, allow approximately $8\sum_\ell I_\ell \widetilde R_\ell$ bytes. These are representation-size estimates, not upper bounds on peak RAM.
+MLSVD factor matrices, linear-solver workspaces, sorted sparse buffers, other intermediates and the Python runtime require additional memory. The MLSVD factor matrices $\widetilde{\mathbf{U}}^{(\ell)}\in\mathbb R^{I_\ell\times\widetilde R_\ell}$ alone require approximately $8\sum_\ell I_\ell \widetilde R_\ell$ bytes. These are representation-size estimates, not upper bounds on peak RAM.
 
 - Choose a writable `out_of_core_tempdir` with sufficient free space for temporary conversions and external sorting. A fast SSD is preferable.
 - Use `.npy` coordinate files for repeated runs. Text conversion and parsing can dominate runtime.
@@ -107,7 +107,7 @@ S, U, _, sigmas, e = tfx.mlsvd(
 )
 ```
 
-The `ordering` argument is required for a memory-mapped sparse input. If no sorting is performed, use `np.arange(len(dims))`. When fitting the core separately, use the same rank, uncompress each factor matrix using its corresponding compression matrix, then restore the original mode order:
+The `ordering` argument is required for a memory-mapped sparse input. If no sorting is performed, use `np.arange(len(dims))`. When fitting the core separately, use the same rank, multiply each core CPD factor matrix $\mathbf{W}^{(\ell)}$ by its corresponding MLSVD factor matrix $\widetilde{\mathbf{U}}^{(\ell)}$, then restore the original mode order:
 
 ```python
 core_options = tfx.make_options()

@@ -9,11 +9,11 @@ options = tfx.make_options()
 options.num_threads = 1
 options.display = 3
 
-S, U, T1, sigmas, compression_error = tfx.mlsvd(
+S, U, T1_unfolding, sigmas, compression_error = tfx.mlsvd(
     T, np.linalg.norm(T), 2, options
 )
 print("Core:", S.shape)
-print("Basis shapes:", [A.shape for A in U])
+print("MLSVD factor matrix shapes:", [A.shape for A in U])
 
 T_approx = tfx.multilin_mult(U, tfx.unfold(S, 1), S.shape)
 print("Relative compression error:",

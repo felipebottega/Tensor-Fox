@@ -58,7 +58,7 @@ The value `p` controls the retained singular-value fraction in the class-subspac
 
 ## CPD-based classification
 
-The CPD-based model represents the weights associated with each class by a low-rank tensor. Its score is built from products of dot products between an input vector and the factor matrices of the CPD, followed by a nonlinear activation. It can express high-order feature interactions without storing a full dense weight tensor.
+The CPD-based model represents the weights associated with each class by a low-rank tensor. Its score is built from products of dot products between an input vector and factor vectors (columns of the CPD factor matrices), followed by a nonlinear activation. It can express high-order feature interactions without storing a full dense weight tensor.
 
 The module's main workflow is:
 

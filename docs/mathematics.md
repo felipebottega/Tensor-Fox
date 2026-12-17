@@ -26,7 +26,7 @@ $$
 \mathbf{W}^{(\ell)}=[\mathbf{w}_1^{(\ell)},\ldots,\mathbf{w}_R^{(\ell)}].
 $$
 
-Tensor Fox stores a CPD as a list of matrices $\mathbf{W}^{(\ell)}\in\mathbb R^{I_\ell\times R}$, with weights absorbed into the columns. Storing the factors takes $R\sum_{\ell}I_\ell$ scalar values rather than $\prod_{\ell}I_\ell$. This describes representation size, not peak solver memory.
+The matrices $\mathbf{W}^{(\ell)}\in\mathbb R^{I_\ell\times R}$ are the **factor matrices of the CPD**, and their columns $\mathbf{w}^{(\ell)}_r$ are its **factors**. Tensor Fox stores a CPD as a list of these factor matrices, with weights absorbed into their columns. Storing the factors takes $R\sum_{\ell}I_\ell$ scalar values rather than $\prod_{\ell}I_\ell$. This describes representation size, not peak solver memory.
 
 ```{figure} images/cpd.svg
 :alt: A third-order tensor represented by rank-one outer products of vectors.
@@ -44,13 +44,13 @@ For order three and higher, sets of tensors of bounded rank need not be closed. 
 
 ## Unfolding and multilinear rank
 
-Unfolding mode $\ell$ arranges the tensor's mode-$\ell$ fibers as the columns of a matrix:
+The **mode-$\ell$ unfolding** of $\mathcal{T}$ is the matrix $\mathbf{T}_{(\ell)}$ formed by arranging its mode-$\ell$ fibers as columns (Section 2.1.1 of the thesis):
 
 $$
 \mathbf{T}_{(\ell)}\in\mathbb R^{I_\ell\times\prod_{j\ne\ell}I_j}.
 $$
 
-The mode-$\ell$ rank is $\operatorname{rank}^{(\ell)}(\mathcal{T})=\operatorname{rank}(\mathbf{T}_{(\ell)})$. The multilinear rank is the tuple of these ranks. Every tensor of rank at most $R$ has unfolding ranks at most $R$. The converse does not generally hold.
+The mode-$\ell$ rank is $\operatorname{rank}^{(\ell)}(\mathcal{T})=\operatorname{rank}(\mathbf{T}_{(\ell)})$. The multilinear rank is the tuple of these ranks. An unfolding is a matrix representation of a tensor, **not** a factor matrix. Every tensor of rank at most $R$ has unfolding ranks at most $R$. The converse does not generally hold.
 
 In Tensor Fox, `unfold(T, mode)` uses mode numbers **1 through L** and its own Fortran-order convention. `foldback` is the corresponding inverse. `unfold_C` provides a different ordering. Do not interchange conventions without checking the column permutation.
 
@@ -62,13 +62,15 @@ $$
 \mathcal{T}=(\mathbf{U}^{(1)},\ldots,\mathbf{U}^{(L)})\cdot\mathcal{S}.
 $$
 
-The columns of the $\mathbf{U}^{(\ell)}$ are orthonormal and the full MLSVD core is all-orthogonal. Keeping only selected columns yields a truncated core $\widetilde{\mathcal{S}}$ of shape $(\widetilde R_1,\ldots,\widetilde R_L)$. In the notation of Section 4.1.1, the approximation is $\widetilde{\mathcal{T}}=(\widetilde{\mathbf{U}}^{(1)},\ldots,\widetilde{\mathbf{U}}^{(L)})\cdot\widetilde{\mathcal{S}}$. This is a Tucker-type representation, not a CPD.
+The matrices $\mathbf{U}^{(\ell)}$ are the **MLSVD factor matrices**, obtained from the left singular vectors of the mode-$\ell$ unfoldings $\mathbf{T}_{(\ell)}$. Their columns are orthonormal, and the full MLSVD core is all-orthogonal. Keeping only selected columns yields a truncated core $\widetilde{\mathcal{S}}$ of shape $(\widetilde R_1,\ldots,\widetilde R_L)$. In the notation of Section 4.1.1, the approximation is $\widetilde{\mathcal{T}}=(\widetilde{\mathbf{U}}^{(1)},\ldots,\widetilde{\mathbf{U}}^{(L)})\cdot\widetilde{\mathcal{S}}$. This is a Tucker-type representation, not a CPD.
 
 ```{figure} images/mlsvd.svg
-:alt: Large tensor, a smaller core and basis matrices linked by compression and uncompression.
+:alt: Large tensor, a smaller core and MLSVD factor matrices linked by compression and uncompression.
 
 MLSVD compression changes the dimensions of the optimization problem while retaining a subspace in each mode.
 ```
+
+Thus $\mathbf{U}^{(\ell)}$ denotes an MLSVD factor matrix, whereas $\mathbf{W}^{(\ell)}$ denotes a CPD factor matrix. When a CPD is computed on the core, the uncompressed CPD factor matrix is $\widetilde{\mathbf{W}}^{(\ell)}=\widetilde{\mathbf{U}}^{(\ell)}\mathbf{W}^{(\ell)}$, as in Section 4.1 of the thesis.
 
 Rank and multilinear rank measure different structures. The MLSVD is useful for dimensionality reduction. CPD is particularly useful when individual separable components are of interest.
 
