@@ -2,12 +2,12 @@
 
 **Download runnable Python examples:** {download}`tfx_compression.py <scripts/tfx_compression.py>`
 
-A central design principle of Tensor Fox is to reduce the size of the CPD optimization problem without discarding important information. This is the role of the multilinear singular value decomposition.
+A central design principle of Tensor Fox is to reduce the size of the CPD optimization problem while controlling the approximation error introduced by compression. This is the role of the multilinear singular value decomposition.
 
 ```{figure} images/mlsvd.svg
 :alt: A tensor compressed into a smaller core and uncompressed using the retained matrices.
 
-The core is small, while the basis matrices retain the information required to return to the original coordinates.
+The core is small, while the retained MLSVD factor matrices map it back to the original coordinates.
 ```
 
 ## Compute an MLSVD explicitly
@@ -24,18 +24,18 @@ options = tfx.make_options()
 options.num_threads = 1
 options.display = 3
 
-S, U, T1, sigmas, compression_error = tfx.mlsvd(
+S, U, T1_unfolding, sigmas, compression_error = tfx.mlsvd(
     T, np.linalg.norm(T), 2, options
 )
 print("Core:", S.shape)
-print("Basis shapes:", [A.shape for A in U])
+print("MLSVD factor matrix shapes:", [A.shape for A in U])
 
 T_approx = tfx.multilin_mult(U, tfx.unfold(S, 1), S.shape)
 print("Relative compression error:",
       np.linalg.norm(T - T_approx) / np.linalg.norm(T))
 ```
 
-The five returned quantities are the core tensor, list of basis matrices, first unfolding of the input, singular-value arrays and diagnostic relative error (which can be `None` for non-diagnostic display levels). With compression disabled on dense input, the core is the original tensor and the basis/unfolding/singular-value outputs can be `None`.
+The five returned quantities are the **core tensor** $\mathcal{S}$, the **MLSVD factor matrices** $\mathbf{U}^{(\ell)}$, the **mode-1 unfolding** of the input (returned as `T1_unfolding`), the mode-wise singular-value arrays, and the diagnostic relative compression error (which can be `None` for non-diagnostic display levels). The column ordering of this returned unfolding depends on the MLSVD implementation path; consult `unfold` and `unfold_C` before combining it with other matrices. With compression disabled on dense input, the core is the original tensor, and the factor-matrix, unfolding and singular-value outputs can be `None`.
 
 ## What controls core size?
 
@@ -55,7 +55,7 @@ For dense input, `tol_mlsvd=-1` bypasses compression altogether. This is useful 
 
 ## Why solving on the core works
 
-Let $\widetilde{\mathbf{U}}^{(\ell)}$ be the retained orthonormal columns of the mode matrices. Using the notation of Sections 2.1 and 4.1.1 of the thesis, define the truncated core
+Let $\widetilde{\mathbf{U}}^{(\ell)}$ be the retained MLSVD factor matrices, whose columns are orthonormal left singular vectors of the corresponding unfoldings $\mathbf{T}_{(\ell)}$. Using the notation of Sections 2.1 and 4.1.1 of the thesis, define the truncated core
 
 $$
 \widetilde{\mathcal{S}}=((\widetilde{\mathbf{U}}^{(1)})^T,\ldots,(\widetilde{\mathbf{U}}^{(L)})^T)\cdot\mathcal{T}.
@@ -72,7 +72,7 @@ The first difference is the energy lost by compression. The last term measures t
 ## Select the retained dimensions
 
 - `test_truncation(T, trunc_list)` evaluates a list of candidate truncations for a dense tensor.
-- `find_mlsvd(T, ...)` tests successive singular-component counts and returns the selected core, bases, singular values, error history and mode ordering.
+- `find_mlsvd(T, ...)` tests successive singular-component counts and returns the selected core, MLSVD factor matrices, singular values, error history and mode ordering.
 - `multirank_approx(T, multi_rank, options)` returns a dense low-multilinear-rank approximation, not a CPD.
 
 Example of a bounded component search:
@@ -84,6 +84,6 @@ n, history, S, U, sigmas, ordering = tfx.find_mlsvd(
 )
 ```
 
-The selection is numerical and heuristic. If `find_mlsvd` reorders modes, restore the ordering of the factors and basis matrices with `unsort_dims` before uncompressing a CPD of the core. `cpd` itself performs this ordering restoration automatically.
+The selection is numerical and heuristic. If `find_mlsvd` reorders modes, restore the ordering of the core CPD factor matrices and the MLSVD factor matrices with `unsort_dims` before uncompressing a CPD of the core. `cpd` itself performs this ordering restoration automatically.
 
 See [Out-of-core computation](out_of_core.md) for how the same ideas apply when the coordinate data cannot fit in memory.
