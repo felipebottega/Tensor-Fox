@@ -11,6 +11,7 @@ import numpy as np
 import TensorFox as tfx
 import TensorFox.Critical as crt
 import TensorFox.Compression as cmpr
+import TensorFox.MultilinearAlgebra as ml
 from test_helpers import options, sparse_fixture, mapped, assert_cpd, HERE
 
 
@@ -133,20 +134,72 @@ class SparseCPDTests(unittest.TestCase):
                     self.assertEqual(list(Path(root).iterdir()), [])
 
     def test_external_sort_real_merge(self):
-        # Simulate a small available-memory budget *only* in external sorting.
-        # Verify multiple runs and merge using real routines, not fake results.
-        with mapped(self.data) as d, mapped(self.idxs) as i, tempfile.TemporaryDirectory() as root:
-            order = np.argsort(-self.dims)
+        # Budget the actual codec contexts, then leave room for only a few
+        # records per initial run. Once the private sort workspace is freed,
+        # allow a real two-way merge. No sorting or codec results are mocked.
+        order = np.argsort(-self.dims)
+        dtype = crt.fiber_record_type(self.idxs, len(order), self.dims[order])
+        sort_available = (crt._FIBER_ZSTD_CONTEXT_BYTES + 256)*5//4 + 1
+        merge_available = 64*1024**2
+        logical = self.T.transpose(order)
+        rng = np.random.default_rng(118)
+        with mapped(self.data) as d, mapped(self.idxs) as i:
             for mode in range(3):
-                with self.subTest(mode=mode), tempfile.TemporaryDirectory(dir=root) as sub:
-                    with patch.object(crt.psutil, 'virtual_memory', return_value=SimpleNamespace(available=850)):
-                        with patch.object(crt, 'merge_sorted_fibers', wraps=crt.merge_sorted_fibers) as merge:
-                            records = crt.sorted_fibers(d, i, mode, order, sub, dims=self.dims[order])
-                    try:
+                free = (mode+2) % 3
+                other = [free] + [j for j in range(3) if j not in (mode, free)]
+                keys = self.idxs[:, order[other]]
+                perm = np.array(sorted(range(len(d)), key=lambda j: tuple(keys[j])))
+                expected = np.empty(len(d), dtype=dtype)
+                expected['key'] = keys[perm]
+                expected['row'] = self.idxs[perm, order[mode]]
+                expected['value'] = self.data[perm]
+                for disk in (False, True):
+                    with self.subTest(mode=mode, compressed=disk), tempfile.TemporaryDirectory() as root:
+                        # The first call budgets run creation; subsequent calls
+                        # budget merges and the final result. A small frame size
+                        # also exercises windows spanning compressed frames.
+                        budgets = iter([sort_available])
+                        def memory():
+                            return SimpleNamespace(available=next(budgets, merge_available))
+                        with patch.object(crt.psutil, 'virtual_memory', side_effect=memory), \
+                             patch.object(crt, 'get_num_threads', return_value=1), \
+                             patch.object(crt, '_FIBER_ZSTD_FRAME_BYTES', 4*dtype.itemsize), \
+                             patch.object(crt, '_FIBER_RAM_FRACTION', 0.0 if disk else 0.5), \
+                             patch.object(crt, 'write_sorted_fiber_run', wraps=crt.write_sorted_fiber_run) as write, \
+                             patch.object(crt, 'merge_sorted_fibers', wraps=crt.merge_sorted_fibers) as merge:
+                            records = crt.sorted_fibers(d, i, mode, order, root,
+                                                       dims=logical.shape, first_key=free)
+                        self.assertGreaterEqual(write.call_count, 3)
                         self.assertGreaterEqual(merge.call_count, 2)
-                        expected = crt.sorted_fibers_in_memory(self.data, self.idxs, mode, order)
-                        # Compare values/coordinates, not storage dtype.
-                        for name in expected.dtype.names:
-                            np.testing.assert_array_equal(records[name], expected[name])
-                    finally:
-                        records._mmap.close()
+                        if disk:
+                            self.assertIsInstance(records, crt.CompressedFiberRecords)
+                            self.assertGreater(len(records.starts), 2)
+                            self.assertEqual(list(Path(root).iterdir()), [Path(records.path)])
+                        else:
+                            self.assertIsInstance(records, np.ndarray)
+                            self.assertFalse(records.flags.writeable)
+                            self.assertEqual(list(Path(root).iterdir()), [])
+                        self.assertEqual(len(records), len(expected))
+                        # Check full, cross-frame, backward and empty reads.
+                        with ExitStack() as stack:
+                            source = crt.fiber_source(records, stack)
+                            for start, stop in ((0, len(d)), (3, 9), (1, 3), (len(d), len(d))):
+                                with crt.fiber_block(records, source, start, stop) as block:
+                                    np.testing.assert_array_equal(block, expected[start:stop])
+                        # Exercise numerical consumers on both storage formats.
+                        M = np.moveaxis(logical, mode, 0).reshape(logical.shape[mode], -1)
+                        X = rng.normal(size=(M.shape[0], 5))
+                        actual = crt.gram_active_matmat_out_of_core(
+                            records, np.arange(M.shape[0], dtype=np.int64), X, block_size=2)
+                        np.testing.assert_allclose(actual, M@(M.T@X), atol=2e-10, rtol=2e-10)
+                        UT = [rng.normal(size=(2, n)) for n in logical.shape]
+                        UT[free] = np.eye(logical.shape[free])
+                        core = logical
+                        for j, a in enumerate(UT):
+                            core = np.moveaxis(np.tensordot(a, core, axes=(1, j)), 0, j)
+                        actual = ml.sparse_multilin_mult_out_of_core(
+                            UT, d, i, order, block_size=3, sorted_records=records,
+                            sorted_mode=mode, sorted_free=free)
+                        np.testing.assert_allclose(actual, core, atol=2e-10, rtol=2e-10)
+                        np.testing.assert_array_equal(d, self.data)
+                        np.testing.assert_array_equal(i, self.idxs)

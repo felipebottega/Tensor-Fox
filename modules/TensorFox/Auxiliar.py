@@ -8,7 +8,6 @@ user to use directly, but most of them are  just some piece of another (and more
 # Python modules
 import os
 import sys
-import time
 import psutil
 from copy import deepcopy
 import numpy as np
@@ -102,28 +101,23 @@ def consistency(R, dims, options):
         sys.exit(msg)
 
     if L not in warmed_orders:
-        print('-> Tensor Fox uses Numba JIT compilation. Execution times may include compilation overhead. For benchmarking, run TensorFox.warmup(L) beforehand.', file=sys.stderr)
+        print('-> Tensor Fox uses Numba JIT compilation. Execution times may include compilation overhead. For benchmarking, run TensorFox.warmup(L) beforehand.', file=sys.stderr, flush=True)
         warmed_orders.add(L)
 
     if L > 3 and R > min(dims) and options.method == 'ttcpd':
         print("-> The CPD should not be computed with the Tensor Train method when the order is higher than 3 and the rank is greater than any dimension of the tensor.\n"
               "The computations can be slower and the program may not converge to a good solution.\n"
               "In this case it is recommended to use the parameter method='dGN' (within the class of options, see the cpd docstring).", 
-              file=sys.stderr)
+              file=sys.stderr, flush=True)
 
     if options.display > 2 or options.display < -1:
-        print('-> With display > 2 or display < -1 Tensor Fox will compute costly functions for diagnostic purposes.', file=sys.stderr)
+        print('-> With display > 2 or display < -1 Tensor Fox will compute costly functions for diagnostic purposes.', file=sys.stderr, flush=True)
 
     if options.tol_mlsvd != -1 and options.svd_n_components is None:
         k = [min(int(d), max(1, int(max(L, log10(int(d)**2 * L)) * min(R, int(d)) / 2))) for d in dims]
         fallback_ranks, required_memory_gib = cmpr.memory_rank_heuristic(dims, R)
         if len(fallback_ranks) != 0:
-            print(f"-> Using singular components {fallback_ranks} to fit the available memory. The original MLSVD rank heuristic {k} would require {required_memory_gib} GiB.", file=sys.stderr)
-
-    if options.method == 'dGN' and R * sum(dims) <= 100 and options.display != 0:
-        print("-> Small CPD detected (R * sum(dims) <= 100). All convergence tolerances (tol, tol_step, tol_improv, tol_grad) have been set to zero.", file=sys.stderr)
-            
-    time.sleep(0.001)
+            print(f"-> Using singular components {fallback_ranks} to fit the available memory. The original MLSVD rank heuristic {k} would require {required_memory_gib} GiB.", file=sys.stderr, flush=True)
         
     return
 
@@ -269,15 +263,7 @@ def sparse_norm_out_of_core(data, idxs, dims):
     if Tsize == 0.0:
         raise ValueError('Out-of-core sparse tensor must contain nonzero values.')
         
-    # Release cached file pages on systems supporting POSIX file advice.
-    if hasattr(os, 'posix_fadvise') and hasattr(os, 'POSIX_FADV_DONTNEED'):
-        for A in (data, idxs):
-            if isinstance(A, np.memmap) and A.filename is not None:
-                try:
-                    with open(A.filename, 'rb') as f:
-                        os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
-                except OSError:
-                    pass
+    release_cache(data, idxs)
 
     return Tsize
 
@@ -517,6 +503,7 @@ def make_options(options=None):
             self.out_of_core_tempdir = os.getcwd()
             self.conditioning = []
             self.num_threads = None
+            self.small_cpd_threshold = 1000
 
     temp_options = temp_options()
 
@@ -595,6 +582,8 @@ def make_options(options=None):
         temp_options.out_of_core_tempdir = options.out_of_core_tempdir
     if 'num_threads' in dir(options):
         temp_options.num_threads = options.num_threads
+    if 'small_cpd_threshold' in dir(options):
+        temp_options.small_cpd_threshold = options.small_cpd_threshold
     
     return temp_options
 
@@ -991,5 +980,23 @@ def close_owned_maps(sparse_tensor, owned):
             mmap = getattr(item, '_mmap', None)
             if mmap is not None and not mmap.closed:
                 mmap.close()
+
+    return
+
+
+def release_cache(data, idxs):
+    """
+    Request the release of cached file pages associated with memory-mapped arrays on systems supporting POSIX file advice.
+    """
+        
+    # Release cached file pages before allocating the dense core tensor.
+    if hasattr(os, 'posix_fadvise') and hasattr(os, 'POSIX_FADV_DONTNEED'):
+        for A in (data, idxs):
+            if isinstance(A, np.memmap) and A.filename is not None:
+                try:
+                    with open(A.filename, 'rb') as f:
+                        os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+                except OSError:
+                    pass
 
     return

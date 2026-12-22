@@ -19,17 +19,20 @@
 """
 
 # Python modules
+import os
 import sys
 import time
+import math
 import psutil
 import numpy as np
 from numpy import dot, zeros, empty, float64, array, sort, ceil, identity, argmax, inf, sqrt, arange
 from numpy.linalg import norm, svd
 import scipy as scp
 from scipy.sparse import csr_matrix, coo_matrix
-from numba import njit, prange, types, get_num_threads
-from numba.typed import List
+from numba import njit, prange, get_num_threads
 from contextlib import ExitStack
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 
 # Tensor Fox modules
 import TensorFox.Auxiliar as aux
@@ -45,6 +48,15 @@ SPARSE_CORE_BLOCK_SIZE = 2000000
 _CORE_PLAN_CALL_COST = 600000
 _CORE_PLAN_SORT_COST = 12.0
 _CORE_PLAN_MARGIN = 1.35
+
+# The adaptive core selects the original gather or a factorized Kronecker
+# contraction, using at most four workers and only powers of two.
+_CORE_AUTO_CALIBRATION_SECONDS = 0.03
+_CORE_AUTO_CALIBRATION_REPEATS = 3
+_CORE_AUTO_RESERVOIR = 160
+_CORE_AUTO_MAX_SCAN = 8_000_000
+_CORE_AUTO_MAX_WINDOWS = 6
+_CORE_AUTO_TOLERANCE = 0.02
 
 
 def multilin_mult_cpd(U, W, dims):
@@ -890,25 +902,6 @@ def core_scatter_rows(out, values, inverse, rows):
             out[i, j] += v*rows[k, j]
 
 
-@njit(nogil=True)
-def core_product_tile(U, coords, modes, ranks, first, last):
-    """Gather a tile of the composite Kronecker rows without forming full rows."""
-    out = np.empty((len(coords), last-first), dtype=np.float64)
-    digits = np.empty(len(modes), dtype=np.int64)
-    for j in range(last-first):
-        q = first+j
-        for k in range(len(modes)-1, -1, -1):
-            digits[k] = q % ranks[modes[k]]
-            q //= ranks[modes[k]]
-        for i in range(len(coords)):
-            v = 1.0
-            for k in range(len(modes)):
-                m = modes[k]
-                v *= U[m][coords[i, m], digits[k]]
-            out[i, j] = v
-    return out
-
-
 def core_product_rows(U, coords, modes, ranks, first, last, full, matrices):
     if not modes:
         return np.ones((len(coords), 1), dtype=np.float64)
@@ -916,9 +909,7 @@ def core_product_rows(U, coords, modes, ranks, first, last, full, matrices):
         j = modes[0]
         return np.asarray(U[j][coords[:, j], first:last], dtype=np.float64)
     if first != 0 or last != full:
-        if matrices is not None:
-            return core_product_tile(matrices, coords, np.asarray(modes, dtype=np.int64), ranks, first, last)
-        # Mixed or non-float64 input factors: gather only the requested columns.
+        # Gather only the requested columns of the Kronecker product.
         q = np.arange(first, last, dtype=np.int64)
         p = np.ones((len(coords), last-first), dtype=np.float64)
         for j in reversed(modes):
@@ -930,6 +921,337 @@ def core_product_rows(U, coords, modes, ranks, first, last, full, matrices):
     for j in modes[1:]:
         p = (p[:, :, None]*U[j][coords[:, j], None, :]).reshape(len(coords), -1)
     return p
+
+
+def core_factorized_rows(U, coords, modes, ranks, first, last, full, out=None):
+    """
+    Gather Kronecker-product columns without materializing every intermediate product.
+    Factor the last mode out of the compound column indices, then multiply its
+    rows into the corresponding prefix blocks. This also handles partial rank tiles.
+
+    Parameters
+    ----------
+    U : list of float 2-D arrays
+        Factor matrices in logical mode order, with shape (dims[l], ranks[l]).
+
+    coords : 2-D integer array
+        Logical coordinates of the rows being contracted.
+
+    modes : sequence of ints
+        Modes contributing to the compound Kronecker product.
+
+    ranks : sequence of ints
+        Retained multilinear ranks in logical mode order.
+
+    first, last : ints
+        Half-open interval of compound columns to gather.
+
+    full : int
+        Full compound rank of modes.
+
+    out : float 2-D array or None
+        Optional preallocated output, useful when independent row ranges are filled
+        by multiple workers. If None, the output is allocated here.
+
+    Returns
+    -------
+    out : float 2-D array
+        Gathered rows of the requested Kronecker-product tile.
+    """
+
+    if len(modes) < 2:
+        result = core_product_rows(U, coords, modes, ranks, first, last, full, None)
+        if out is not None:
+            out[:] = result
+            return out
+        return result
+
+    n = len(coords)
+    width = last-first
+    if out is None:
+        out = np.empty((n, width), dtype=np.float64)
+    last_mode = modes[-1]
+    last_rank = int(ranks[last_mode])
+    first_prefix = first//last_rank
+    q = np.arange(first_prefix, (last-1)//last_rank+1, dtype=np.int64)
+    prefix = np.ones((n, len(q)), dtype=np.float64)
+
+    # The prefix is computed once per distinct block of last-mode columns.
+    for j in reversed(modes[:-1]):
+        digits = q % int(ranks[j])
+        q //= int(ranks[j])
+        prefix *= U[j][coords[:, j, None], digits[None, :]]
+
+    offset = 0
+    head = first % last_rank
+    if head:
+        count = min(width, last_rank-head)
+        np.multiply(prefix[:, :1], U[last_mode][coords[:, last_mode], head:head+count],
+                    out=out[:, :count])
+        offset = count
+    blocks = (width-offset)//last_rank
+    if blocks:
+        start = (first+offset)//last_rank-first_prefix
+        tail = U[last_mode][coords[:, last_mode], :]
+        dest = out[:, offset:offset+blocks*last_rank].reshape(n, blocks, last_rank)
+        np.multiply(prefix[:, start:start+blocks, None], tail[:, None, :], out=dest)
+        offset += blocks*last_rank
+    if offset < width:
+        start = (first+offset)//last_rank-first_prefix
+        np.multiply(prefix[:, start:start+1],
+                    U[last_mode][coords[:, last_mode], :width-offset],
+                    out=out[:, offset:])
+    return out
+
+
+class _CoreRowsAutoPolicy:
+    """
+    Dispatch a compound Kronecker gather using calibrated row-size timings.
+    The original kernel remains the fallback when no representative samples exist.
+    A single thread pool is reused for every gather in one sparse core contraction.
+    """
+
+    def __init__(self, pool, U, ranks, workers):
+        self.pool = pool
+        self.U = U
+        self.ranks = ranks
+        self.workers = workers
+        self.curves = {}
+        self.choices = Counter()
+
+    def _candidates(self, rows):
+        candidates = [('original', 1)]
+        workers = 1
+        while workers <= min(self.workers, rows):
+            candidates.append(('factorized', workers))
+            workers *= 2
+        return candidates
+
+    def _evaluate(self, kernel, workers, coords, modes, first, last, full):
+        if kernel == 'original':
+            return core_product_rows(self.U, coords, modes, self.ranks, first, last, full, None)
+        if workers == 1 or len(coords) <= 1:
+            return core_factorized_rows(self.U, coords, modes, self.ranks, first, last, full)
+
+        # Distinct output row ranges let NumPy release the GIL during the gathers.
+        n = len(coords)
+        out = np.empty((n, last-first), dtype=np.float64)
+        edges = np.linspace(0, n, min(n, workers)+1, dtype=int)
+        tasks = [self.pool.submit(core_factorized_rows, self.U, coords[a:b], modes,
+                                  self.ranks, first, last, full, out[a:b])
+                 for a, b in zip(edges[:-1], edges[1:]) if a < b]
+        for task in tasks:
+            task.result()
+        return out
+
+    def _timings(self, samples, modes, width, full):
+        """Measure all eligible kernels on disjoint, representative coordinate blocks."""
+
+        results = defaultdict(list)
+        rng = np.random.default_rng(20261218)
+        for coords, first in samples:
+            args = (coords, modes, first, first+width, full)
+            reference = self._evaluate('original', 1, *args)
+            candidates = self._candidates(len(coords))
+            functions = {}
+            iterations = {}
+            for choice in candidates:
+                kernel, workers = choice
+                fn = lambda k=kernel, w=workers: self._evaluate(k, w, *args)
+                np.testing.assert_allclose(fn(), reference, rtol=2e-14, atol=2e-14)
+                functions[choice] = fn
+                start = time.perf_counter()
+                for _ in range(3):
+                    fn()
+                pilot = max((time.perf_counter()-start)/3, 1e-6)
+                iterations[choice] = min(4000, max(1, math.ceil(_CORE_AUTO_CALIBRATION_SECONDS/pilot)))
+            measures = defaultdict(list)
+            for _ in range(_CORE_AUTO_CALIBRATION_REPEATS):
+                shuffled = candidates.copy()
+                rng.shuffle(shuffled)
+                for choice in shuffled:
+                    start = time.perf_counter()
+                    for _ in range(iterations[choice]):
+                        functions[choice]()
+                    measures[choice].append((time.perf_counter()-start)/iterations[choice])
+            for choice in candidates:
+                results[choice].append(float(np.median(measures[choice])))
+        return {choice: float(np.median(times)) for choice, times in results.items()}
+
+    def calibrate(self, idxs, order, dims, a, b, pa, pb, tile_a, tile_b,
+                  free_modes, window, entry_window, sorted_records=None,
+                  sorted_mode=None, sorted_free=None):
+        """
+        Sample actual sparse input windows and fit timing curves by modes and rank-tile width.
+        Calibration samples share the same grouping and entry-window sizes as the core
+        contraction; singleton products require no calibration.
+        """
+
+        groups = []
+        for modes, full, tile in ((tuple(a), pa, tile_a), (tuple(b), pb, tile_b)):
+            if len(modes) < 2:
+                continue
+            groups.append((modes, full, tile, 0))
+            remainder = full % tile
+            if remainder:
+                groups.append((modes, full, remainder, (full//tile)*tile))
+        if not groups:
+            return
+
+        rng = np.random.default_rng(20261218)
+        # Bound the retained coordinate samples, including large row windows.
+        reservoir_cap = min(_CORE_AUTO_RESERVOIR, max(6,
+            (16*1024**2)//max(1, entry_window*len(dims)*8*len(groups))))
+        reservoir = defaultdict(list)
+        extremes = defaultdict(dict)
+        seen = defaultdict(int)
+        n = len(idxs)
+        total_windows = (n+window-1)//window
+        if n <= _CORE_AUTO_MAX_SCAN:
+            windows = range(total_windows)
+        elif total_windows == 1:
+            windows = [0]
+        else:
+            count = min(total_windows, _CORE_AUTO_MAX_WINDOWS)
+            middle = rng.choice(np.arange(1, total_windows-1),
+                                size=max(0, count-2), replace=False) if total_windows > 2 else []
+            windows = sorted(set([0, total_windows-1]+list(middle)))
+
+        def size_bucket(rows):
+            for threshold in (16, 32, 64, 128, 256, 512, 1024):
+                if rows <= threshold:
+                    return threshold
+            return 2048
+
+        def store(key, rows, first):
+            seen[key] += 1
+            k = seen[key]
+            items = reservoir[key]
+            if len(items) < reservoir_cap:
+                items.append((rows.copy(), first))
+            else:
+                loc = int(rng.integers(k))
+                if loc < reservoir_cap:
+                    items[loc] = (rows.copy(), first)
+            bounds = extremes[key]
+            if 'min' not in bounds or len(rows) < len(bounds['min'][0]):
+                bounds['min'] = (rows.copy(), first)
+            if 'max' not in bounds or len(rows) > len(bounds['max'][0]):
+                bounds['max'] = (rows.copy(), first)
+
+        with ExitStack() as stack:
+            if sorted_records is not None:
+                source = crt.fiber_source(sorted_records, stack)
+                other = [int(sorted_free)] + [j for j in range(len(dims))
+                                              if j not in (sorted_free, sorted_mode)]
+            else:
+                source = crt.sparse_norm_source(idxs, stack)
+            for block in windows:
+                lo = int(block)*window
+                hi = min(lo+window, n)
+                if sorted_records is not None:
+                    with crt.fiber_block(sorted_records, source, lo, hi) as rec:
+                        coords = np.empty((len(rec), len(dims)), dtype=rec.dtype['row'])
+                        coords[:, sorted_mode] = rec['row']
+                        coords[:, other] = rec['key']
+                else:
+                    with crt.sparse_norm_block(idxs, source, lo, hi) as x:
+                        coords = x[:, order].copy()
+                if not len(coords):
+                    continue
+                if free_modes:
+                    if len(free_modes) == 1:
+                        keys = coords[:, free_modes[0]]
+                        if np.any(keys[1:] < keys[:-1]):
+                            coords = coords[np.argsort(keys, kind='stable')]
+                            keys = coords[:, free_modes[0]]
+                        bounds = np.r_[0, np.flatnonzero(keys[1:] != keys[:-1])+1, len(coords)]
+                    else:
+                        fc = coords[:, free_modes]
+                        perm = np.lexsort(tuple(fc[:, j] for j in range(fc.shape[1]-1, -1, -1)))
+                        coords = coords[perm]
+                        fc = coords[:, free_modes]
+                        bounds = np.r_[0, np.flatnonzero(np.any(fc[1:] != fc[:-1], axis=1))+1, len(coords)]
+                else:
+                    bounds = np.array([0, len(coords)])
+                for left, right in zip(bounds[:-1], bounds[1:]):
+                    section = coords[int(left):int(right)]
+                    for start in range(0, len(section), entry_window):
+                        part = section[start:start+entry_window]
+                        for modes, full, tile, first in groups:
+                            if len(part) >= 32:
+                                _, indices = np.unique(part[:, modes], axis=0, return_index=True)
+                                rows = part[indices] if len(indices) <= 0.7*len(part) else part
+                            else:
+                                rows = part
+                            key = (modes, tile, size_bucket(len(rows)))
+                            store(key, rows, first)
+                del coords
+
+        # Sparse reservoirs are discarded after calibration. Retain only short
+        # interpolation curves, so no factor-size coordinate copies remain alive.
+        begin = time.perf_counter()
+        curve_points = defaultdict(list)
+        for (modes, tile, bucket), items in sorted(reservoir.items()):
+            all_samples = items + list(extremes[(modes, tile, bucket)].values())
+            sizes = sorted({len(c) for c, _ in all_samples})
+            if len(sizes) <= 3:
+                anchors = sizes
+            else:
+                targets = np.linspace(sizes[0], sizes[-1], 3)
+                anchors = sorted({min(sizes, key=lambda v: abs(v-t)) for t in targets})
+            used = set()
+            full = math.prod(int(self.ranks[j]) for j in modes)
+            for target in anchors:
+                nearby = sorted(enumerate(all_samples),
+                                key=lambda pair: (abs(len(pair[1][0])-target), pair[0]))
+                picked = [(i, pair) for i, pair in nearby if i not in used][:2]
+                if not picked:
+                    continue
+                used.update(i for i, pair in picked)
+                median_size = int(np.rint(np.median([len(pair[0]) for _, pair in picked])))
+                timings = self._timings([pair for _, pair in picked], modes, tile, full)
+                curve_points[(modes, tile)].append((median_size, timings))
+
+        for key, anchors in curve_points.items():
+            merged = defaultdict(lambda: defaultdict(list))
+            for rows, timings in anchors:
+                for choice, seconds in timings.items():
+                    merged[rows][choice].append(seconds)
+            self.curves[key] = [(rows, {choice:float(np.median(vals)) for choice, vals in times.items()})
+                                for rows, times in sorted(merged.items())]
+        self.calibration_seconds = time.perf_counter()-begin
+
+    def rows(self, coords, modes, first, last, full):
+        """Select the fastest measured kernel for the requested compound row size."""
+
+        n = len(coords)
+        width = last-first
+        anchors = self.curves.get((tuple(modes), width), [])
+        predictions = {}
+        for choice in self._candidates(n):
+            series = sorted((r, times[choice]) for r, times in anchors if choice in times)
+            if series:
+                sizes, timings = zip(*series)
+                predictions[choice] = float(np.interp(n, sizes, timings))
+        if not predictions:
+            choice = ('original', 1)
+        else:
+            best = min(predictions.values())
+            near_best = [c for c, t in predictions.items()
+                         if t <= (1+_CORE_AUTO_TOLERANCE)*best]
+            # A 2% tie goes to the original implementation, then fewer threads.
+            choice = min(near_best, key=lambda c:(c[0] != 'original', c[1]))
+        self.choices[choice] += 1
+        return self._evaluate(choice[0], choice[1], coords, tuple(modes), first, last, full)
+
+
+def _core_product_rows(U, coords, modes, ranks, first, last, full, matrices):
+    """Keep the existing gather unchanged unless an adaptive policy is provided."""
+
+    if len(modes) > 1 and isinstance(matrices, _CoreRowsAutoPolicy):
+        return matrices.rows(coords, modes, first, last, full)
+    return core_product_rows(U, coords, modes, ranks, first, last, full, matrices)
 
 
 def core_unique_coordinates(coords, modes, dims):
@@ -956,7 +1278,7 @@ def core_contract(U, coords, vals, a, b, dims, ranks, alo, ahi, blo, bhi, pa, pb
     """
 
     def rows(c, modes, lo, hi, full):
-        return core_product_rows(U, c, modes, ranks, lo, hi, full, matrices)
+        return _core_product_rows(U, c, modes, ranks, lo, hi, full, matrices)
 
     def compressed(c, inverse, left, right, llo, lhi, rlo, rhi, lp, rp):
         D = np.zeros((len(c), rhi-rlo), dtype=np.float64)
@@ -1053,7 +1375,7 @@ def _core_early_contract(U, coords, vals, a, b, dims, ranks, alo, ahi, blo, bhi,
         X=coo_matrix((np.asarray(vals,dtype=np.float64),(ia,coords[:,b[0]])),
                      shape=(len(ca),U[b[0]].shape[0])).tocsr()
         D=X @ U[b[0]]
-        A=core_product_rows(U,ca,a,ranks,alo,ahi,pa,matrices)
+        A=_core_product_rows(U,ca,a,ranks,alo,ahi,pa,matrices)
         C=A.T @ D
         return C.T if flip else C
     # Only the left rows need sorting; all entries of one row stay together.
@@ -1077,14 +1399,14 @@ def _core_early_contract(U, coords, vals, a, b, dims, ranks, alo, ahi, blo, bhi,
             elif use_csr:
                 keys, local = np.unique(ib[selected],return_inverse=True)
                 X = coo_matrix((v,(inv,local)),shape=(hi-lo,len(keys))).tocsr()
-                B = core_product_rows(U,cb[keys],b,ranks,blo,bhi,pb,matrices)
+                B = _core_product_rows(U,cb[keys],b,ranks,blo,bhi,pb,matrices)
                 D += X @ np.ascontiguousarray(B)
             elif len(b)==1:
                 core_scatter_factor(D,v,inv,U[b[0]],coords[selected,b[0]],blo)
             else:
-                B = core_product_rows(U,coords[selected],b,ranks,blo,bhi,pb,matrices)
+                B = _core_product_rows(U,coords[selected],b,ranks,blo,bhi,pb,matrices)
                 core_scatter_rows(D,v,inv,B)
-        A = core_product_rows(U,ca[lo:hi],a,ranks,alo,ahi,pa,matrices)
+        A = _core_product_rows(U,ca[lo:hi],a,ranks,alo,ahi,pa,matrices)
         C += A.T @ D
     return C.T if flip else C
 
@@ -1226,20 +1548,57 @@ def sparse_multilin_mult_out_of_core(UT, data, idxs, ordering, block_size=SPARSE
     """
     Compute the dense MLSVD core from sparse disk-backed arrays, for any tensor order.
     Balance the retained ranks into two compound modes and contract bounded entry blocks by matrix multiplication.
-    Preserve all identity modes, or select a free mode using an estimated contraction cost. Group compound
-    coordinates before splitting the entries when the estimated savings justify the extra grouping. Retained
-    sorted fibers can supply the input directly from RAM or indexed compressed disk windows.
-    Large compound ranks are tiled without replicating the core.
-    The factors and the dense core remain in RAM; only auxiliary arrays are bounded by the workspace policy.
+    Preserve all identity modes, or select a free mode using an estimated contraction cost. Group compound coordinates 
+    before splitting the entries when the estimated savings justify the extra grouping. Retained sorted fibers can 
+    supply the input directly from RAM or indexed compressed disk windows. Large compound ranks are tiled without 
+    replicating the core. The factors and the dense core remain in RAM; only auxiliary arrays are bounded by the 
+    workspace policy. For substantial compound Kronecker contractions, representative
+    sparse blocks calibrate the original gather against a factorized gather with one,
+    two or four workers. Singleton products and inexpensive contractions use the
+    original gather without calibration. The selected kernel is entirely internal.
+
+    Parameters
+    ----------
+    UT : list of float 2-D arrays
+        Transposed factor matrices in logical mode order.
+
+    data : float 1-D array or memmap
+        Nonzero values of the sparse tensor.
+
+    idxs : integer 2-D array or memmap
+        Zero-based sparse coordinates in physical mode order.
+
+    ordering : sequence of ints
+        Maps logical modes to columns in idxs.
+
+    block_size : int
+        Maximum sparse input block size before workspace limits.
+
+    sorted_records : structured array or None
+        Optional sorted fiber records retained from the compression stage.
+
+    sorted_mode, sorted_free : int or None
+        Coordinate columns identifying the retained fiber ordering.
+
+    profile : bool
+        Print compression and calibration diagnostics when True.
+
+    Returns
+    -------
+    S : float ndarray
+        Dense MLSVD core with the retained multilinear ranks.
     """
 
     L = len(UT)
     dims = [u.shape[1] for u in UT]
     ranks = [u.shape[0] for u in UT]
+
     if L == 0 or block_size < 1:
         raise ValueError('Invalid tensor order or sparse contraction block size.')
+    
     if len(data) == 0 or 0 in ranks:
         return np.zeros(ranks, dtype=np.float64)
+    
     order = np.asarray(ordering, dtype=np.int64)
     if sorted_records is not None:
         if (sorted_free not in range(L) or sorted_mode not in range(L) or sorted_free == sorted_mode
@@ -1250,8 +1609,10 @@ def sparse_multilin_mult_out_of_core(UT, data, idxs, ordering, block_size=SPARSE
     U = [np.asarray(u.T) for u in UT]
     core_bytes = 8*multiply_dims(ranks)
     budget, window, dense_budget = core_workspace(psutil.virtual_memory().available-core_bytes, data, idxs, L, block_size)
+    
     if budget < 4096:
         raise MemoryError('Insufficient memory for the dense MLSVD core and sparse contraction workspace.')
+    
     if sorted_records is not None:
         # Reserve the decoder and one frame before budgeting contraction windows.
         workspace = crt.fiber_reader_workspace(sorted_records)
@@ -1275,19 +1636,24 @@ def sparse_multilin_mult_out_of_core(UT, data, idxs, ordering, block_size=SPARSE
         identity = False
     a, b, pa, pb = core_partition([j for j in range(L) if j not in free_modes], ranks)
     rf = multiply_dims([ranks[j] for j in free_modes])
+
     # Reserve room for the contraction matrix, group accumulator and batched update.
     # Rank tiles are chosen independently of the input size, then the entry window is bounded below.
     units = max(1, dense_budget//8)
     plane_limit = max(1, units//16)
+
     if pa*pb <= plane_limit:
         tile_a, tile_b = pa, pb
     else:
         tile_b = min(pb, max(1, plane_limit//min(pa, max(1, int(plane_limit**0.5)))))
         tile_a = min(pa, max(1, plane_limit//tile_b))
+
     tile_plane = tile_a*tile_b
     entry_window = max(1, min(window, (units//4)//(4*(tile_a+tile_b)+4*L+16)))
+
     if not grouped and not wide:
         window=min(window,entry_window)
+
     # Group the complete sparse input window before bounding dense rows.
     # A free rank can itself be large. Avoid allocating a batch of full free-mode rows in that case.
     # Free weights are gathered only for the current output tile.
@@ -1298,16 +1664,10 @@ def sparse_multilin_mult_out_of_core(UT, data, idxs, ordering, block_size=SPARSE
             method += ' (retained sorted fibers)'
         print(f'    [profile] Sparse core: {method} | {window:,} entries per input block | '
               f'compound ranks: {pa:,} x {pb:,} | rank tiles: {tile_a:,} x {tile_b:,} | '
-              f'auxiliary memory budget: {budget/2**30:.3f} GiB', flush=True)
+              f'auxiliary memory budget: {budget/2**30:.3f} GiB')
+        
     S = np.zeros((pa, pb, rf), dtype=np.float64)
     matrices = None
-    if tile_a != pa or tile_b != pb:
-        # The compiled rank-tile gather uses shared float64 factor views. In MLSVD these are already float64.
-        # Non-float64 callers use the same bounded gathering path without copying full matrices.
-        if all(u.dtype == np.float64 and u.flags.writeable for u in U):
-            matrices = List.empty_list(types.Array(types.float64, 2, 'A'))
-            for u in U:
-                matrices.append(u)
     ranks_array = np.asarray(ranks, dtype=np.int64)
 
     def process(coords, vals, presorted):
@@ -1325,10 +1685,12 @@ def sparse_multilin_mult_out_of_core(UT, data, idxs, ordering, block_size=SPARSE
                 coords, vals, keys = coords[p], vals[p], keys[p]
                 del p
             bounds = np.r_[0, np.flatnonzero(keys[1:] != keys[:-1])+1, len(keys)]
+            
         for alo in range(0, pa, tile_a):
             ahi = min(pa, alo+tile_a)
             for blo in range(0, pb, tile_b):
                 bhi = min(pb, blo+tile_b)
+
                 if not grouped:
                     S[alo:ahi, blo:bhi, 0] += _core_early_contract(U, coords, vals, a, b, dims, ranks_array,
                         alo, ahi, blo, bhi, pa, pb, matrices, dense_budget, entry_window)
@@ -1368,24 +1730,61 @@ def sparse_multilin_mult_out_of_core(UT, data, idxs, ordering, block_size=SPARSE
                 flush()
 
     with ExitStack() as stack:
+        # The policy is local to this call; no monkey-patching or global thread
+        # settings are required. Singleton contractions skip calibration entirely.
+        # Tiny sparse inputs and narrow compound ranks complete faster without
+        # a calibration pass; keep their established path unchanged.
+        worth_calibrating = (len(data) >= 100_000 and
+                             ((len(a) >= 2 and pa >= 4096) or
+                              (len(b) >= 2 and pb >= 4096)))
+        if worth_calibrating:
+            limit = min(4, get_num_threads(), len(os.sched_getaffinity(0))
+                        if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 1))
+            workers = 1
+            while 2*workers <= limit:
+                workers *= 2
+            pool = stack.enter_context(ThreadPoolExecutor(max_workers=workers))
+            matrices = _CoreRowsAutoPolicy(pool, U, ranks, workers)
+            calibration_start = time.perf_counter()
+            matrices.calibrate(idxs, order, dims, a, b, pa, pb, tile_a, tile_b,
+                               free_modes, window, entry_window, sorted_records,
+                               sorted_mode, sorted_free)
+            calibration_elapsed = time.perf_counter()-calibration_start
+            if profile:
+                print(f'    [profile] Sparse core adaptive calibration: '
+                      f'{calibration_elapsed:.3f} seconds | '
+                      f'{sum(len(x) for x in matrices.curves.values())} anchors | '
+                      f'workers: {workers}')
+        len_data = len(data)
         if sorted_records is not None:
             other = [int(sorted_free)] + [j for j in range(L) if j not in (sorted_free, sorted_mode)]
             source = crt.fiber_source(sorted_records, stack)
-            for lo in range(0, len(data), window):
-                with crt.fiber_block(sorted_records, source, lo, min(lo+window, len(data))) as rec:
+            for lo in range(0, len_data, window):
+                hi = min(lo+window, len_data)
+                with crt.fiber_block(sorted_records, source, lo, hi) as rec:
                     coords = np.empty((len(rec), L), dtype=rec.dtype['row'])
                     coords[:, sorted_mode] = rec['row']
                     coords[:, other] = rec['key']
                     process(coords, rec['value'], True)
                     del rec, coords
+                if profile:
+                    print(f'\r    [profile] Sparse core contraction: {100*hi/len_data:.1f}%', end='', flush=True)
         else:
             ds = crt.sparse_norm_source(data, stack)
             cs = crt.sparse_norm_source(idxs, stack)
-            for lo in range(0, len(data), window):
-                hi = min(lo+window, len(data))
+            for lo in range(0, len_data, window):
+                hi = min(lo+window, len_data)
                 with crt.sparse_norm_block(data, ds, lo, hi) as vals, crt.sparse_norm_block(idxs, cs, lo, hi) as coords:
                     process(coords[:, order], vals, False)
                     del vals, coords
+                if profile:
+                    print(f'\r    [profile] Sparse core contraction: {100*hi/len_data:.1f}%', end='', flush=True)
+        if profile:
+            print(flush=True)
+            if isinstance(matrices, _CoreRowsAutoPolicy):
+                print(f'    [profile] Sparse core adaptive kernel choices: '
+                      f'{dict(matrices.choices)}')
+
     axes = a+b+free_modes
     S = S.reshape([ranks[j] for j in axes]).transpose(np.argsort(axes))
 

@@ -71,7 +71,10 @@ class CompressionCoreTests(unittest.TestCase):
                         for block in (1,3,17,1000):
                             np.testing.assert_allclose(crt.gram_active_matmat_out_of_core(rec,row_map,X,block_size=block),expected,atol=2e-10)
                     finally:
-                        rec._mmap.close()
+                        # Only legacy memmaps own a mapping; current records are
+                        # RAM arrays or descriptors owned by TemporaryDirectory.
+                        if isinstance(rec, np.memmap):
+                            rec._mmap.close()
 
     def test_sparse_core_blocked_contractions(self):
         rng=np.random.default_rng(172)
@@ -89,7 +92,7 @@ class CompressionCoreTests(unittest.TestCase):
                         expected=project(X,UT)
                         np.testing.assert_allclose(ml.sparse_multilin_mult(UT,data,idx[:,order].astype(np.uint64),X.shape),expected,atol=3e-9,rtol=2e-10)
                         with mapped(data) as d,mapped(idx) as i:
-                            actual=ml.sparse_core_grouped_3d(UT,d,i,order,block_size=7) if L==3 else ml.sparse_multilin_mult_out_of_core(UT,d,i,order,block_size=7)
+                            actual=ml.sparse_multilin_mult_out_of_core(UT,d,i,order,block_size=7)
                             np.testing.assert_allclose(actual,expected,atol=3e-9,rtol=2e-10)
 
     def test_smart_sort_large_path_and_stability(self):
@@ -150,7 +153,8 @@ class CompressionCoreTests(unittest.TestCase):
                     self.assertGreater(forward.call_count,0,'Parallel CSR path was not exercised')
                 np.testing.assert_allclose(actual,expected,rtol=2e-10,atol=2e-9)
             finally:
-                rec._mmap.close()
+                if isinstance(rec, np.memmap):
+                    rec._mmap.close()
 
     def test_out_of_core_huge_logical_tensor(self):
         dims=(10001,30003,20002)

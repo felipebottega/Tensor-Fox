@@ -673,7 +673,7 @@ def disp_results(accuracy, accuracy_val, cost_function, W, epochs):
         print('Accuracy over validation dataset:', np.round(accuracy_val[-1], 3), '%')
     print()
 
-    plt.figure(figsize=[10, 4])
+    plt.figure(figsize=[12, 4])
     plt.plot(np.arange(1, epochs+1), accuracy, markersize=2, label='train')
     if len(accuracy_val) > 0:
         plt.plot(np.arange(1, epochs + 1), accuracy_val, markersize=2, label='validation')
@@ -683,7 +683,7 @@ def disp_results(accuracy, accuracy_val, cost_function, W, epochs):
     plt.xlabel('Epoch')
     plt.show()
 
-    plt.figure(figsize=[10, 4])
+    plt.figure(figsize=[12, 4])
     plt.plot(np.arange(1, epochs+1), cost_function, 'r', markersize=2)
     plt.title('Cost function')
     plt.grid()

@@ -1834,7 +1834,7 @@ def sparse_multilin_mult_blocked(UT, values, keys, mode, S, memory_fraction, pro
             print(f"    [profile] MLSVD blocked columns {start}:{stop}/{width} | "
                   f"temporary budget: {budget / 2**30:.3f} GiB | "
                   f"estimated peak: {bytes_per_column * block_width / 2**30:.3f} GiB | "
-                  f"RAM: {psutil.Process().memory_info().rss / 2**30:.3f} GiB", flush=True)
+                  f"RAM: {psutil.Process().memory_info().rss / 2**30:.3f} GiB")
         block = values[:, start:stop]
         for l, ngroups, groups, indices in plan:
             out = zeros((ngroups, UT[l].shape[0] * block.shape[1]), dtype=float64)
@@ -1879,10 +1879,10 @@ def sparse_multilin_mult_grouped(UT, data, idxs, S, memory_fraction=0.5, profile
                   f"values: {values.nbytes / 2**30:.3f} GiB | "
                   f"out: {required_memory / 2**30:.3f} GiB | "
                   f"temporary budget: {budget / 2**30:.3f} GiB | "
-                  f"RAM: {psutil.Process().memory_info().rss / 2**30:.3f} GiB", flush=True)
+                  f"RAM: {psutil.Process().memory_info().rss / 2**30:.3f} GiB")
         if required_memory > budget:
             if profile:
-                print("    [profile] Switching to blocked sparse multilinear multiplication", flush=True)
+                print("    [profile] Switching to blocked sparse multilinear multiplication")
             del remaining, unique, groups
             return sparse_multilin_mult_blocked(UT, values, keys, mode, S, memory_fraction, profile)
 
@@ -2555,7 +2555,7 @@ def sorted_fibers(data, idxs, mode, ordering, tempdir, profile=False, dims=None,
         print(f"    [profile] External fiber sort: {n_runs} runs | {workers} workers | "
             f"{chunk_size:,} entries per run | "
             f"auxiliary memory budget: {memory_budget / 2**30:.3f} GiB | "
-            f"{record_type.itemsize} bytes per record", flush=True)
+            f"{record_type.itemsize} bytes per record")
 
     # A single run can bypass disk entirely, provided its final array and sorting workspace fit simultaneously. 
     # Multi-run sorts choose final storage after releasing the workers' private arrays, just before the last merge.
@@ -2594,7 +2594,7 @@ def sorted_fibers(data, idxs, mode, ordering, tempdir, profile=False, dims=None,
             runs = list(executor.map(create_run, range(n_runs)))
 
     if profile:
-        print(f"    [profile] External fiber runs: {time.time()-t0:.3f} seconds", flush=True)
+        print(f"    [profile] External fiber runs: {time.time()-t0:.3f} seconds")
     t0 = time.time()
     round_index = 0
     while len(runs) > 1:
@@ -2603,7 +2603,7 @@ def sorted_fibers(data, idxs, mode, ordering, tempdir, profile=False, dims=None,
             print(f"    [profile] External fiber merge round {round_index+1}: {len(runs)} runs | "
                   f"fan-in: {fan_in} | buffers: {buffer_bytes / 2**20:.2f} MiB each | "
                   f"buffer budget: {fiber_merge_workspace(fan_in, buffer_bytes) / 2**20:.2f} MiB | "
-                  f"compression workers: up to {fiber_merge_compression_workers(buffer_bytes)}", flush=True)
+                  f"compression workers: up to {fiber_merge_compression_workers(buffer_bytes)}")
         new_runs = []
         for start in range(0, len(runs), fan_in):
             sources = runs[start:start+fan_in]
@@ -2641,13 +2641,13 @@ def sorted_fibers(data, idxs, mode, ordering, tempdir, profile=False, dims=None,
             result = destination
 
     if profile:
-        print(f"    [profile] External fiber merge: {time.time()-t0:.3f} seconds | {round_index} rounds", flush=True)
+        print(f"    [profile] External fiber merge: {time.time()-t0:.3f} seconds | {round_index} rounds")
         if isinstance(result, CompressedFiberRecords):
             size = os.path.getsize(result.path)
             print(f"    [profile] Sorted fibers: disk (Zstd level 1) | {size/1e9:.3f} GB / "
-                  f"{result.nbytes/1e9:.3f} GB | Ratio: {result.nbytes/max(size, 1):.2f}x", flush=True)
+                  f"{result.nbytes/1e9:.3f} GB | Ratio: {result.nbytes/max(size, 1):.2f}x")
         else:
-            print(f"    [profile] Sorted fibers: RAM | {result.nbytes/1e9:.3f} GB", flush=True)
+            print(f"    [profile] Sorted fibers: RAM | {result.nbytes/1e9:.3f} GB")
     return result
 
 
@@ -2692,7 +2692,7 @@ def sorted_fibers_in_memory(data, idxs, mode, ordering, profile=False):
     if profile:
         print(f"    [profile] In-memory fiber sort: {time.time()-t0:.3f} seconds | "
               f"{result.nbytes/1e9:.3f} GB | "
-              f"RAM: {psutil.Process().memory_info().rss/2**30:.3f} GiB", flush=True)
+              f"RAM: {psutil.Process().memory_info().rss/2**30:.3f} GiB")
 
     return result
 

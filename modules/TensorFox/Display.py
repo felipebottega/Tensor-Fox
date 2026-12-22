@@ -44,7 +44,7 @@ def showtens(T):
     return
 
 
-def infotens(T):
+def infotens(T, mlsvd=True, rank=True):
     """
     Given a tensor T, this function computes and shows several information about this tensor. There are only print
     outputs. Since this function tries to estimate the rank of T, be aware that it may take a long time to finish all
@@ -93,21 +93,23 @@ def infotens(T):
     print()
     
     # Multilinear rank.
-    class options:
-        display = 5
+    if mlsvd:
+        class options:
+            display = 5
 
-    options = aux.make_options(options)
-    print('Computing multilinear rank...')
-    print('------------------------------------')
-    S, U, UT, sigmas, rel_error = cmpr.mlsvd(T, Tsize, R_gen, options)
-    print('Estimated multirank(T) =', S.shape)
-    print('|T - (U_1, ..., U_' + str(L) + ')*S|/|T| =', rel_error)
-    print()
+        options = aux.make_options(options)
+        print('Computing multilinear rank...')
+        print('------------------------------------')
+        S, U, UT, sigmas, rel_error = cmpr.mlsvd(T, Tsize, R_gen, options)
+        print('Estimated multirank(T) =', S.shape)
+        print('|T - (U_1, ..., U_' + str(L) + ')*S|/|T| =', rel_error)
+        print()
     
     # Estimate of the rank of T.
-    print('Computing rank...')
-    r, error_per_rank = tfx.find_rank(T, plot=False)
-    print()
+    if rank:
+        print('Computing rank...')
+        r, error_per_rank = tfx.find_rank(T, plot=False)
+        print()
     
     return
 
@@ -407,7 +409,7 @@ def make_plots(names,
     are a great tool for modelling and hyperparameter grid search.
     """    
     
-    plt.figure(figsize=[16, 6])
+    plt.figure(figsize=[12, 4])
 
     plt.errorbar(
         names, errors_mean_bad, 
@@ -455,7 +457,7 @@ def make_plots(names,
     plt.grid()
     plt.show()
     
-    plt.figure(figsize=[16, 6])
+    plt.figure(figsize=[12, 4])
     plt.plot(names, timings, '--')
     plt.plot(names, timings, 'ks')
     plt.grid()

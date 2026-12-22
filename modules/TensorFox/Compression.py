@@ -847,7 +847,7 @@ def randomized_gram_eigh(records, row_map, nactive, k, seed, active_rows=None, d
         Y = (crt.gram_active_matmat_out_of_core(records, row_map, X) if external else
              crt.gram_active_matmat_csr(records, row_map, X))
         if profile and external:
-            print(f"    [profile] Implicit Gram product {label}: {time.time()-t0:.3f} seconds | RAM: {aux.memory_usage():.3f} GiB", flush=True)
+            print(f"    [profile] Implicit Gram product {label}: {time.time()-t0:.3f} seconds | RAM: {aux.memory_usage():.3f} GiB")
         return Y
 
     for i in range(n_iter):
@@ -1001,8 +1001,7 @@ def mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=Non
             raise ValueError('Out-of-core number of SVD components must be positive.')
         
         components.append(n_components)
-        needs_sort.append(not (n_components == dim and
-                               (type(options.trunc_dims) != list or options.trunc_dims[l] >= dim)))
+        needs_sort.append(not (n_components == dim and (type(options.trunc_dims) != list or options.trunc_dims[l] >= dim)))
 
     # Determine whether sorted fiber reuse can accelerate sparse multilinear multiplication.
     free, reuse_mode = select_fiber_reuse(data, idxs, dims, ordering, components, needs_sort, options)
@@ -1011,7 +1010,7 @@ def mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=Non
     # Compressed writes report actual disk exhaustion and TemporaryDirectory cleans up.
     sort_directory = (options.out_of_core_tempdir or tempfile.gettempdir()) if out_of_core else None
     if reuse_mode is not None:
-        print(f'    Sorted fiber reuse enabled for sparse multilinear multiplication (unfolding mode {reuse_mode+1}).', flush=True)
+        print(f'    Sorted fiber reuse enabled for sparse multilinear multiplication (unfolding mode {reuse_mode+1}).')
 
     U, sigmas = [], []
     retained = None
@@ -1047,7 +1046,7 @@ def mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=Non
                             t0 = time.time()
                             active_rows = np.flatnonzero(crt.active_fiber_rows_out_of_core(records, dim))
                             if profile:
-                                print(f"    [profile] Active unfolding rows: {time.time()-t0:.3f} seconds | RAM: {aux.memory_usage():.3f} GiB", flush=True)
+                                print(f"    [profile] Active unfolding rows: {time.time()-t0:.3f} seconds | RAM: {aux.memory_usage():.3f} GiB")
                         else:
                             active_rows = np.flatnonzero(crt.active_fiber_rows(records, dim))
                         nactive = len(active_rows)
@@ -1083,12 +1082,14 @@ def mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=Non
 
         UT = [u.T for u in U]
         if out_of_core:
+            aux.release_cache(data, idxs)
+
             if options.display != 0 and options.display != 5:
                 print('    Computing sparse multilinear multiplication (out-of-core)')
             if profile:
                 start = time.time()
             if retained_records is not None:
-                print('    [profile] Reusing sorted fibers from unfolding mode', reuse_mode+1, flush=True)
+                print('    [profile] Reusing sorted fibers from unfolding mode', reuse_mode+1)
                 try:
                     S = mlinalg.sparse_multilin_mult_out_of_core(UT, data, idxs, ordering,
                                                                 sorted_records=retained_records, sorted_mode=reuse_mode,
@@ -1101,6 +1102,7 @@ def mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=Non
             if profile:
                 end = time.time()
                 print(f"    [profile] MLSVD sparse multilinear multiplication (out-of-core): {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+            aux.release_cache(data, idxs)
         else:
             # In-memory tensors use grouped contractions without copying already ordered coordinates.
             if options.display != 0:
@@ -1130,42 +1132,55 @@ def check_disk_space(required, stage, sort_directory):
 
 
 def select_fiber_reuse(data, idxs, dims, ordering, components, needs_sort, options):
-    """Select the free mode and retained unfolding independently of the available disk space."""
+    """
+    Select the free mode and retained unfolding independently of the available disk space.
+    """
+
     L = len(dims)
     free = min(range(L), key=lambda j: (dims[j], j))
+
     if L < 3 or not (isinstance(data, np.memmap) or isinstance(idxs, np.memmap)):
         return free, None
+    
     if not needs_sort[free]:
-        print('    Sorted fiber reuse disabled: free mode uses the identity basis. Using standard sparse multilinear multiplication.', flush=True)
+        if options.display != 0 and options.display != 5:
+            print('    Sorted fiber reuse disabled: free mode uses the identity basis. Using standard sparse multilinear multiplication.')
         return free, None
+    
     candidates = [j for j in range(L) if j != free and needs_sort[j]]
+
     if not candidates:
-        print('    Sorted fiber reuse disabled: no eligible unfolding to retain. Using standard sparse multilinear multiplication.', flush=True)
+        if options.display != 0 and options.display != 5:
+            print('    Sorted fiber reuse disabled: no eligible unfolding to retain. Using standard sparse multilinear multiplication.')
         return free, None
 
     # Prefer an unfolding that already has the free mode as its first key; otherwise retain the latest candidate.
     candidate = max(candidates, key=lambda j: (next(k for k in range(L) if k != j) == free, j))
-    ranks = [min(k, options.trunc_dims[j]) if type(options.trunc_dims) == list else k
-             for j, k in enumerate(components)]
+    ranks = [min(k, options.trunc_dims[j]) if type(options.trunc_dims) == list else k for j, k in enumerate(components)]
     factor_bytes = 8*sum(int(d)*int(k) for d, k in zip(dims, ranks))
     core_bytes = 8*mlinalg.multiply_dims(ranks)
     available = psutil.virtual_memory().available-factor_bytes-core_bytes
     budget, block_size, _ = mlinalg.core_workspace(available, data, idxs, L, mlinalg.SPARSE_CORE_BLOCK_SIZE)
+
     if budget < 4096:
-        print('    WARNING: Insufficient estimated RAM workspace for sorted fiber reuse.', flush=True)
-        print(f'        Available workspace: {budget:,} bytes | Required: 4,096 bytes', flush=True)
-        print('        Using standard sparse multilinear multiplication, which may be significantly slower.', flush=True)
+        if options.display != 0 and options.display != 5:
+            print('    WARNING: Insufficient estimated RAM workspace for sorted fiber reuse.')
+            print(f'        Available workspace: {budget:,} bytes | Required: 4,096 bytes')
+            print('        Using standard sparse multilinear multiplication, which may be significantly slower.')
         return free, None
+    
     if min(ranks) <= 0 or ranks[free] <= 1:
         return free, None
+    
     # A retained file must have enough entries per global slice to benefit from grouping.
     # If the original input already groups well, this also avoids an unnecessary sample of sorted data.
-    if (len(data) < 8*int(dims[free]) and
-            not mlinalg.core_grouping_worthwhile(idxs, int(ordering[free]), block_size)):
-        print('    Sorted fiber reuse disabled: too few entries per estimated slice. Using standard sparse multilinear multiplication.', flush=True)
+    if len(data) < 8*int(dims[free]) and not mlinalg.core_grouping_worthwhile(idxs, int(ordering[free]), block_size):
+        if options.display != 0 and options.display != 5:
+            print('    Sorted fiber reuse disabled: too few entries per estimated slice. Using standard sparse multilinear multiplication.')
         return free, None
     if not mlinalg.fragmented_core_slices(idxs, int(ordering[free]), dims[free], block_size, ranks, free_mode=free):
-        print('    Sorted fiber reuse disabled: estimated fragmentation benefit is insufficient. Using standard sparse multilinear multiplication.', flush=True)
+        if options.display != 0 and options.display != 5:
+            print('    Sorted fiber reuse disabled: estimated fragmentation benefit is insufficient. Using standard sparse multilinear multiplication.')
         return free, None
     return free, candidate
 

@@ -17,7 +17,7 @@ from numpy.linalg import norm, solve, qr, LinAlgError
 from numpy.random import randint
 import sys
 import time
-from numba import njit
+from numba import njit, get_num_threads, prange
 from copy import deepcopy
 
 # Tensor Fox modules
@@ -110,6 +110,7 @@ def dGN(T, factors, R, options):
     cg_factor = options.cg_factor 
     cg_tol = options.cg_tol
     profile = options.profile
+    small_cpd_threshold = options.small_cpd_threshold
 
     # Verify if some factor should be fixed or not. This only happens when the bicpd function was called.
     L = len(factors)
@@ -141,11 +142,13 @@ def dGN(T, factors, R, options):
     const = 1 + int(maxiter / 10)
     
     # The program is encouraged to make more iterations for small CPD. 
-    if R * sum(dims) <= 1000: 
+    if R * sum(dims) <= small_cpd_threshold:
         tol = 1e-16
         tol_step = 0
         tol_improv = 0
         tol_grad = 0
+        if display != 0:
+            print(f"-> Small CPD detected (R * sum(dims) <= {small_cpd_threshold}). Using tol=1e-16 and tol_step=tol_improv=tol_grad=0.", file=sys.stderr, flush=True)
 
     # INITIALIZE RELEVANT ARRAYS
 
@@ -258,7 +261,7 @@ def dGN(T, factors, R, options):
                       '| {:^16}'.format(itn))
 
         # Stopping conditions.
-        if it > 1:
+        if it > 5:
             if errors[it] < tol:
                 stop = 0
                 break
@@ -744,15 +747,39 @@ def matvec(factors, P2, P_VT_W, result, result_tmp, z, A, B, dims, sum_dims):
 
 @njit(nogil=True)
 def matvec_inner(A, P2, P_VT_W, result_tmp, L):
-    for ll in range(L):
-        X = A[ll]
-        for l in range(ll):
-            P_VT_W = mlinalg.hadamard(P2[l][ll], X, P_VT_W)
-            result_tmp[l] += P_VT_W
-        for l in range(ll+1, L):
-            P_VT_W = mlinalg.hadamard(P2[l][ll], X, P_VT_W)
-            result_tmp[l] += P_VT_W
-                
+    R = A.shape[1]
+
+    if L*(L-1)*R*R < 200000 or get_num_threads() == 1:
+        return _matvec_inner_serial(A, P2, result_tmp, L)
+
+    return _matvec_inner_parallel(A, P2, result_tmp, L)
+
+
+@njit(nogil=True)
+def _matvec_inner_serial(A, P2, result_tmp, L):
+    R = A.shape[1]
+
+    for l in range(L):
+        for ll in range(L):
+            if ll != l:
+                for r in range(R):
+                    for rr in range(R):
+                        result_tmp[l, r, rr] += P2[l, ll, r, rr] * A[ll, r, rr]
+
+    return result_tmp
+
+
+@njit(nogil=True, parallel=True)
+def _matvec_inner_parallel(A, P2, result_tmp, L):
+    R = A.shape[1]
+
+    for r in prange(R):
+        for l in range(L):
+            for ll in range(L):
+                if ll != l:
+                    for rr in range(R):
+                        result_tmp[l, r, rr] += P2[l, ll, r, rr] * A[ll, r, rr]
+
     return result_tmp
 
 

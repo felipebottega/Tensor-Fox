@@ -310,10 +310,9 @@ def smart(S, dims, R):
 
 def argsort_abs(S, method='radix', workers=None, small_threshold=10**7):
     """
-    Return stable descending absolute-value argsort, in C-index order.
-    For large native float64 arrays, allocate only the output index array and
-    small workspaces. Use uint32 when possible, otherwise uint64. S is not
-    modified, flattened into a copy, or written to disk.
+    Return stable descending absolute-value argsort, in C-index order. For large native float64 arrays, allocate only 
+    the output index array and small workspaces. Use uint32 when possible, otherwise uint64. S is not modified, 
+    flattened into a copy, or written to disk.
     """
 
     if not isinstance(S, np.ndarray) or S.dtype != np.dtype(np.float64):
@@ -354,8 +353,9 @@ def unravel_indexes(idx, shape):
 def join_rank1(idx):
     """
     This function verifies if the indexes of S_init (in th smart function) permit to reduce the number of rank 1 terms.
-    For example, consider the tensor e_1 ⊗ e_1 ⊗ e_1 + e_1 ⊗ e_2 ⊗ e_1 + e_1 ⊗ e_3 ⊗ e_1 + e_2 ⊗ e_2 ⊗ e_2. From this
-    tensor the function join_rank1 will produce the list final_joined = [ [(1,1,1), (1,2,1), (1,3,1)], [(2,2,2)] ],
+    For example, consider the tensor e_1 ⊗ e_1 ⊗ e_1 + e_1 ⊗ e_2 ⊗ e_1 + e_1 ⊗ e_3 ⊗ e_1 + e_2 ⊗ e_2 ⊗ e_2. 
+    From this tensor the function join_rank1 will produce the list 
+    final_joined = [ [(1,1,1), (1,2,1), (1,3,1)], [(2,2,2)] ],
     meaning that the first list in final_joined are tensor products which can be reduced to a single rank 1 term,
     whereas the second list (which is a singleton) cannot.
 
@@ -413,12 +413,13 @@ def join_rank1(idx):
 def find_pivot(x):
     """
     Finds the pivot of a list of indexes computed in the function join_rank1. For example, consider the tensor
-    e_1 ⊗ e_1 ⊗ e_1 + e_1 ⊗ e_2 ⊗ e_1 + e_1 ⊗ e_3 ⊗ e_1 + e_2 ⊗ e_2 ⊗ e_2. From this tensor the function join_rank1 will
-    produce the list final_joined = [ [(1,1,1), (1,2,1), (1,3,1)], [(2,2,2)] ], meaning that the first list in
-    final_joined are tensor products which can be reduced to a single rank 1 term, whereas the second list
-    (which is a singleton) cannot. Let x = [(1,1,1), (1,2,1), (1,3,1)]. Then find_pivot(x) = 1, because this is the
-    coordinate which is varying while the other are fixed (we could write [1, j, 1] for j=1,2,3 to represent x). Hence
-    this is the pivot coordinate.
+    e_1 ⊗ e_1 ⊗ e_1 + e_1 ⊗ e_2 ⊗ e_1 + e_1 ⊗ e_3 ⊗ e_1 + e_2 ⊗ e_2 ⊗ e_2. From this tensor the function 
+    join_rank1 will produce the list 
+    final_joined = [ [(1,1,1), (1,2,1), (1,3,1)], [(2,2,2)] ], 
+    meaning that the first list in final_joined are tensor products which can be reduced to a single rank 1 term, 
+    whereas the second list (which is a singleton) cannot. Let x = [(1,1,1), (1,2,1), (1,3,1)]. Then find_pivot(x) = 1, 
+    because this is the coordinate which is varying while the other are fixed (we could write [1, j, 1] for j=1,2,3 to 
+    represent x). Hence this is the pivot coordinate.
     Finding indexes with a single pivot coordinate matter because they translate from indexes to rank 1 terms. In the
     example above we can, informally, write (1,1,1) + (1,2,1) + (1,3,1) = (1, 1+2+3, 1), meaning that
     e_1 ⊗ e_1 ⊗ e_1 + e_1 ⊗ e_2 ⊗ e_1 + e_1 ⊗ e_3 ⊗ e_1 = e_1 ⊗ (e_1 + e_2 + e_3) ⊗ e_1.
