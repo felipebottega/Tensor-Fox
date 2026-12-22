@@ -2,7 +2,7 @@
 
 **Download runnable Python example:** {download}`tfx_benchmark.py <scripts/tfx_benchmark.py>`
 
-This page reports the project's published comparison of **Tensor Fox 2.0.0** with the implementation associated with the 2019 thesis (called v1). It is not a new benchmark of version 2.3.0. Source: the [Performance section of the project README](https://github.com/felipebottega/Tensor-Fox/blob/master/README.md#L82) (tables supplied with this documentation's source snapshot).
+This page reports the project's published comparison of **Tensor Fox 2.0.0** with the implementation associated with the 2019 thesis (called v1). Source: the [Performance section of the project README](https://github.com/felipebottega/Tensor-Fox/blob/master/README.md#L82) (tables supplied with this documentation's source snapshot).
 
 ## Experimental setup
 
