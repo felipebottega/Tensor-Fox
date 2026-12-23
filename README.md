@@ -9,16 +9,6 @@
 
 Tensor Fox is a high performance package of multilinear algebra and tensor routines, with focus on the Canonical Polyadic Decomposition (CPD), also called PARAFAC or CANDECOMP. We recommend [the wikipedia article](https://en.wikipedia.org/wiki/Tensor_rank_decomposition) for a introduction to this decomposition. In this package you will find an efficient CPD solver, a great variety of parameters for fine tuning, support to sparse tensors, routines to test models and tensor behavior, rank estimate, statistics, and many more!
 
-## Table of Contents
-- [:fox_face: Motivation](#motivation)
-- [:fox_face: Getting Started](#started)
-- [:fox_face: Performance](#performance)
-- [:fox_face: Structure of Tensor Fox](#structure-of-tensor-fox)
-- [:fox_face: About Sparse Dot MKL](#sparse-dot-mkl)
-- [:fox_face: Author](#author)
-- [:fox_face: License](#license)
-- [:fox_face: References](#references)
-
 ## :fox_face: Motivation
 
  Multidimensional data structures are common these days, and extracting useful information from them is crucial for several applications. For bidimensional data structures (i.e., matrices), one can rely on decompositions such as the [Singular Value Decomposition](https://en.wikipedia.org/wiki/Singular_value_decomposition) (SVD) for instance. There are two  possible generalizations of the SVD for multidimensional arrays of higher order: the *multilinear singular value decomposition* (MLSVD) and the *canonical polyadic decomposition* (CPD). The former can be seen as a [PCA](https://en.wikipedia.org/wiki/Principal_component_analysis) of higher order and is useful for dimensionality reduction, whereas the latter is useful to detect latent variables. Computing the MLSVD is just a matter of computing several SVD's, but the CPD is a challenging problem.
