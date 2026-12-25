@@ -544,7 +544,6 @@ def compute_grad(T, factors, P1, g, N, gg, dims, sum_dims):
 
     L = len(factors)
     R = factors[0].shape[1]
-    split = L//2
 
     # Reverse the modes of Fortran-contiguous tensors to avoid copying T.
     if T.flags.f_contiguous and not T.flags.c_contiguous:
@@ -554,6 +553,8 @@ def compute_grad(T, factors, P1, g, N, gg, dims, sum_dims):
     else:
         fs = factors
         Ns = N
+
+    split = mlinalg.balanced_split(T.shape)
 
     # Compute the Khatri-Rao products of the two groups of factors.
     A = fs[0]
@@ -571,20 +572,64 @@ def compute_grad(T, factors, P1, g, N, gg, dims, sum_dims):
 
     # Compute the remaining contractions within each group.
     for part, group, offset in [(P, fs[:split], 0), (Q, fs[split:], split)]:
-        size = len(group)
-        for i in range(size):
-            args = [part, list(range(size)) + [size]]
-            for j in range(size):
-                if j != i:
-                    args.extend([group[j], [j, size]])
-            args.append([i, size])
-            Ns[offset+i][:] = np.einsum(*args, optimize=True)
+        _grad_tree(part, group, offset, Ns)
 
     for l in range(L):
         dot(factors[l], P1[l], out=gg[l])
         g[sum_dims[l]: sum_dims[l+1]] = (gg[l] - N[l]).T.ravel()
 
     return g
+
+
+def _grad_tree(part, group, offset, Ns):
+    """
+    Compute the remaining contractions of the MTTKRPs using a binary dimension tree. Each intermediate tensor has
+    the rank index in its last mode, and contractions are shared among all factor matrices in the corresponding group.
+
+    Parameters
+    ----------
+    part : float array
+        Intermediate tensor whose last mode corresponds to the rank components.
+
+    group : list of float 2-D arrays
+        Factor matrices associated with the remaining tensor modes.
+
+    offset : int
+        Position of the first factor matrix of the group in Ns.
+
+    Ns : list of float 2-D arrays
+        Arrays where the MTTKRPs are stored in-place.
+    """
+
+    size = len(group)
+
+    if size == 1:
+        Ns[offset][:] = part
+        return
+
+    if size == 2:
+        np.einsum('ijr,jr->ir', part, group[1], out=Ns[offset])
+        np.einsum('ijr,ir->jr', part, group[0], out=Ns[offset+1])
+        return
+
+    R = group[0].shape[1]
+    shape = tuple(W.shape[0] for W in group)
+    split = mlinalg.balanced_split(shape)
+
+    A = group[0]
+    for W in group[1:split]:
+        A = (A[:, None, :] * W[None, :, :]).reshape(-1, R)
+
+    B = group[split]
+    for W in group[split+1:]:
+        B = (B[:, None, :] * W[None, :, :]).reshape(-1, R)
+
+    X = part.reshape(A.shape[0], B.shape[0], R)
+    P = np.einsum('abr,br->ar', X, B).reshape(*shape[:split], R)
+    Q = np.einsum('abr,ar->br', X, A).reshape(*shape[split:], R)
+
+    _grad_tree(P, group[:split], offset, Ns)
+    _grad_tree(Q, group[split:], offset+split, Ns)
 
 
 def prepare_data(dims, R):

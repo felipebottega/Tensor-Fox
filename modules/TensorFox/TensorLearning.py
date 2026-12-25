@@ -119,7 +119,7 @@ def prepare_data(X, p):
         
     Returns
     -------
-    X_bias : 2D array
+    X_train : 2D array
         Train data prepared to be used for training.
 
     U : 2D array
@@ -134,9 +134,9 @@ def prepare_data(X, p):
     aux = np.ones((num_samples, n + 1))
     for i in range(num_samples):
         aux[i, 1:] = X_new[i, :]
-    X_bias = aux
+    X_train = aux
 
-    return X_bias, U
+    return X_train, U
 
 
 def hot_encoded_target(Y):
@@ -1035,9 +1035,9 @@ def mlsvd_train(T, r, options=None):
 
     Tsize = np.linalg.norm(T)
     if options.display == 3:
-        S, U, UT, sigmas, rel_error = tfx.cmpr.mlsvd(T, Tsize, r, options)       
+        S, U, sigmas, rel_error = tfx.cmpr.mlsvd(T, Tsize, r, options)       
     else:
-        S, U, UT, sigmas, _ = tfx.cmpr.mlsvd(T, Tsize, r, options)
+        S, U, sigmas, _ = tfx.cmpr.mlsvd(T, Tsize, r, options)
 
     R1, R2, R3 = S.shape
     U1, U2, U3 = (None, np.identity(R2), None) if U is None else U

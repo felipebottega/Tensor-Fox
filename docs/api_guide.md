@@ -27,7 +27,7 @@ Most of the numerical routines above are available from `import TensorFox as tfx
 | Module | Responsibility |
 | --- | --- |
 | {py:mod}`TensorFox.TensorFox` | Public CPD interface, rank and component searches, statistics and CPD-TTD orchestration. |
-| {py:mod}`TensorFox.Auxiliar` | Default options, mode ordering, output objects, random tensor generators, sparse norms and residuals. |
+| {py:mod}`TensorFox.Auxiliar` | Default options, output objects, random tensor generators, sparse norms and residuals. |
 | {py:mod}`TensorFox.Compression` | MLSVD, randomized SVD, implicit sparse Gram methods, rank and memory heuristics. |
 | {py:mod}`TensorFox.Conversion` | Dense/sparse conversions, unfoldings, scaling, file loading and sampling. |
 | {py:mod}`TensorFox.MultilinearAlgebra` | Tensor products, multilinear multiplication, error bounds and conditioning. |

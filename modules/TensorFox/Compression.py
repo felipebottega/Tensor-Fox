@@ -31,7 +31,7 @@ import time
 from contextlib import nullcontext, ExitStack
 import numba
 import numpy as np
-from numpy import identity, ones, empty, array, uint64, float32, float64, copy, sqrt, dot, argmax, newaxis, sign, log10
+from numpy import identity, ones, empty, array, asarray, uint64, float32, float64, copy, sqrt, dot, argmax, newaxis, sign, log10
 from numpy.linalg import norm
 from scipy.linalg import qr, lu, svd, get_lapack_funcs
 import psutil
@@ -45,10 +45,11 @@ import TensorFox.Conversion as cnv
 import TensorFox.MultilinearAlgebra as mlinalg
 
 
-def mlsvd(T, Tsize, R, options, ordering=None):
+def mlsvd(T, Tsize, R, options):
     """
     This function computes a truncated MLSVD of tensors of any order. The output is such that T = (U_1,...,U_L)*S, and
-    UT is the list of the transposes of U.
+    the core tensor, compression matrices and singular values follow the original mode ordering.
+    The first unfolding is not retained after compression.
     The parameter n_iter of the randomized SVD is set to 2. It is only good to increase this value when the tensor has
     much noise. Still this issue is addressed by the low rank CPD approximation, so n_iter=2 is enough.
 
@@ -71,11 +72,6 @@ def mlsvd(T, Tsize, R, options, ordering=None):
     options : class
         Class with the parameters previously defined.
 
-    ordering : sequence of ints or None
-        Physical column indices in idxs corresponding to the logical tensor modes. This parameter is mandatory for 
-        out-of-core sparse tensors. If the modes have not been reordered, use ordering=np.arange(len(dims)). This 
-        parameter is ignored for dense and in-memory sparse tensors.
-
     Returns
     -------
     S : float array
@@ -83,9 +79,6 @@ def mlsvd(T, Tsize, R, options, ordering=None):
 
     U : list of float 2-D arrays or None
         List with truncated matrices of the original U, or None when compression is disabled.
-
-    T1 : float 2-D array, sparse matrix or None
-        First unfolding of T, or None when compression is disabled or the out-of-core path is used.
 
     sigmas : list of float 1-D arrays or None
         List with truncated arrays of the original sigmas, or None when compression is disabled.
@@ -98,8 +91,9 @@ def mlsvd(T, Tsize, R, options, ordering=None):
 
     sigmas = []
     U = []
+    out_of_core = False
 
-     # Set options.
+    # Set options.
     options = aux.make_options(options)
     profile = options.profile
     trunc_dims = options.trunc_dims
@@ -114,22 +108,14 @@ def mlsvd(T, Tsize, R, options, ordering=None):
         data, idxs, dims = T
         out_of_core = isinstance(data, np.memmap) or isinstance(idxs, np.memmap)
         if not out_of_core:
-            data = array(data, dtype=float64)
-            idxs = array(idxs, dtype=uint64)
+            data = asarray(data, dtype=float64)
+            idxs = asarray(idxs, dtype=uint64)
         dims = array(dims)
         numba.set_num_threads(max(1, int(numba.config.NUMBA_NUM_THREADS - 2)) if num_threads is None else num_threads)
     else:
         dims = T.shape
         numba.set_num_threads(numba.config.NUMBA_NUM_THREADS if num_threads is None else num_threads)
     L = len(dims) 
-
-    # Make sure that the order of the tensor dimensions matches the order of the coordinates stored on disk.
-    if type(T) == list and out_of_core:
-        if ordering is None:
-            sys.exit('The ordering parameter must be provided for out-of-core tensors. Use ordering=np.arange(L) if the tensor modes have not been reordered.')
-        ordering = np.asarray(ordering)
-        if ordering.shape != (L,) or not np.issubdtype(ordering.dtype, np.integer) or not np.array_equal(np.sort(ordering), np.arange(L)):
-            sys.exit('The ordering parameter must be a permutation of the tensor modes.')
 
     if type(tol_mlsvd) == list:
         if L > 3:
@@ -147,44 +133,55 @@ def mlsvd(T, Tsize, R, options, ordering=None):
     if mlsvd_method == 'sparse' and type(T) != list:
         sys.exit('MLSVD sparse method must be used only for the correct format.')
 
+    # tol_mlsvd = -1 means no truncation and no compression, that is, the original tensor.
+    if tol_mlsvd == -1:
+        return T, None, None, 0.0
+
+    # Reorder in-memory tensors only. Keep the original sparse coordinates for a possible fallback.
+    T_orig = [data, idxs, dims] if type(T) == list else T
+    trunc_dims_orig = trunc_dims
+    ordering = np.arange(L)
+    if not out_of_core:
+        T, ordering = aux.sort_dims(T_orig)
+        if type(T) == list:
+            data, idxs, dims = T
+        else:
+            dims = T.shape
+        if type(trunc_dims) == list:
+            trunc_dims = [trunc_dims[l] for l in ordering]
+            options.trunc_dims = trunc_dims
+
     # Verify if the rank heuristic fits within the available RAM budget.
-    if tol_mlsvd != -1 and svd_n_components is None:
+    if svd_n_components is None:
         fallback_ranks, required_memory_gib = memory_rank_heuristic(dims, R)
     else:
         fallback_ranks = []
 
-    # tol_mlsvd = -1 means no truncation and no compression, that is, the original tensor.
-    if tol_mlsvd == -1:
-        return T, None, None, None, 0.0
-    
     # T is sparse, with memory-mapped nonzeros and indices.
-    elif type(T) == list and out_of_core:
-        S, U, sigmas = mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=ordering)
-        T1 = None
+    if type(T) == list and out_of_core:
+        S, U, sigmas = mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks)
 
     # T is sparse.
     elif type(T) == list:
         try:
             for l in range(L):
                 if display != 0 and display != 5:
-                    print('    Compressing unfolding mode', l+1)
+                    print('    Compressing unfolding mode', ordering[l]+1)
                 if profile:
                     start = time.time()
-                if l == 0:
-                    T1 = cnv.sparse_unfold(data, idxs, dims, l+1)
-                    Tl = T1
-                else:
-                    Tl = cnv.sparse_unfold(data, idxs, dims, l+1)
+                Tl = cnv.sparse_unfold(data, idxs, dims, l+1)
                 if profile:
                     end = time.time()
-                    print(f"    [profile] MLSVD unfolding mode {l+1} (shape {Tl.shape}): {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+                    print(f"    [profile] MLSVD unfolding mode {ordering[l]+1} (shape {Tl.shape}): {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
                 if profile:
                     start = time.time()
                 mlsvd_method = 'sparse'
                 U, sigmas, Vlt, dim = compute_svd(Tl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, L, l, svd_n_components, fallback_ranks)
                 if profile:
                     end = time.time()
-                    print(f"    [profile] MLSVD SVD mode {l+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+                    print(f"    [profile] MLSVD SVD mode {ordering[l]+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+
+            del Tl, Vlt
 
             # Compute (U_1^T,...,U_L^T)*T = S.
             UT = [U[l].T for l in range(L)]
@@ -206,12 +203,20 @@ def mlsvd(T, Tsize, R, options, ordering=None):
 
         # Retry the MLSVD using implicit Gram matrices.
         if not success:
-            T1 = None
             Tl = None
             Vlt = None
             UT = None
             U = []
             sigmas = []
+
+            # Restart in the original mode order, without retaining the reordered coordinates.
+            T = T_orig
+            data, idxs, dims = T
+            if len(fallback_ranks) != 0:
+                fallback_ranks = aux.unsort_dims(fallback_ranks, ordering)
+            ordering = np.arange(L)
+            trunc_dims = trunc_dims_orig
+            options.trunc_dims = trunc_dims
 
             try:
                 S, U, sigmas = mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks)
@@ -224,12 +229,10 @@ def mlsvd(T, Tsize, R, options, ordering=None):
         S = T
         for l in range(L):
             if display != 0 and display != 5:
-                print('    Compressing unfolding mode', l+1)
+                print('    Compressing unfolding mode', ordering[l]+1)
             if profile:
                 start = time.time()
             Sl = cnv.unfold(S, l+1)
-            if l == 0:
-                T1 = cnv.unfold_C(S, l+1)
             U, sigmas, Vlt, dim = compute_svd(Sl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, L, l, svd_n_components, fallback_ranks)
 
             # Compute l-th unfolding of S truncated at the l-th mode.
@@ -238,28 +241,32 @@ def mlsvd(T, Tsize, R, options, ordering=None):
             S = cnv.foldback(Sl, S_dims, l+1)
             if profile:
                 end = time.time()
-                print(f"    [profile] MLSVD sequential compression mode {l+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+                print(f"    [profile] MLSVD sequential compression mode {ordering[l]+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+
+        del Sl, Vlt
 
     # Compute MLSVD based on classic method.
     elif mlsvd_method == 'classic':
         for l in range(L):
             if display != 0 and display != 5:
-                print('    Compressing unfolding mode', l+1)
+                print('    Compressing unfolding mode', ordering[l]+1)
             if profile:
                 start = time.time()
             Tl = cnv.unfold(T, l+1)
             if l == 0:
-                T1 = cnv.unfold_C(T, l+1)
+                first_unfolding = Tl
             U, sigmas, Vlt, dim = compute_svd(Tl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, L, l, svd_n_components, fallback_ranks)
             if profile:
                 end = time.time()
-                print(f"    [profile] MLSVD compression mode {l+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
+                print(f"    [profile] MLSVD compression mode {ordering[l]+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
         # Compute (U_1^T,...,U_L^T)*T = S.
         UT = [U[l].T for l in range(L)]
         if profile:
             start = time.time()
-        S = mlinalg.multilin_mult(UT, T1, dims)
+        del Tl, Vlt
+        S = mlinalg.multilin_mult(UT, first_unfolding, dims)
+        del first_unfolding
         if profile:
             end = time.time()
             print(f"    [profile] MLSVD multilinear multiplication: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
@@ -273,6 +280,7 @@ def mlsvd(T, Tsize, R, options, ordering=None):
         S = S[tuple(slices)]
 
     # Compute error of compressed tensor.
+    best_error = None
     if display > 2 or display < -1:
         # Sparse tensor.
         if profile:
@@ -282,21 +290,21 @@ def mlsvd(T, Tsize, R, options, ordering=None):
         # Dense tensor.
         else:
             best_error = mlinalg.compute_error(T, Tsize, S, U, S.shape)
-        # Estimate minimum error for the rank-R CPD based on the singular values computed.
-        if display != 5 and type(R) == int and R > 0:
-            estimated_error = mlinalg.estimate_cpd_error(Tsize, sigmas, R, dims)
-            if not np.isnan(estimated_error):
-                print(f"    Estimated minimum relative error for rank-{R} CPD = {estimated_error:.6e}")
-            
-        return S, U, T1, sigmas, best_error
-
     # Estimate minimum error for the rank-R CPD based on the singular values computed.
     if display != 0 and display != 5 and type(R) == int and R > 0:
         estimated_error = mlinalg.estimate_cpd_error(Tsize, sigmas, R, dims)
         if not np.isnan(estimated_error):
             print(f"    Estimated minimum relative error for rank-{R} CPD = {estimated_error:.6e}")
 
-    return S, U, T1, sigmas, None
+    # Restore the original mode order before returning the decomposition.
+    if not np.array_equal(ordering, np.arange(L)):
+        S = S.transpose(np.argsort(ordering))
+        U = aux.unsort_dims(U, ordering)
+        sigmas = aux.unsort_dims(sigmas, ordering)
+    if not (S.flags.c_contiguous or S.flags.f_contiguous):
+        S = np.ascontiguousarray(S)
+
+    return S, U, sigmas, best_error
 
 
 def compute_svd(Tl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, L, l, svd_n_components, fallback_ranks):

@@ -24,7 +24,7 @@ options = tfx.make_options()
 options.num_threads = 1
 options.display = 3
 
-S, U, T1_unfolding, sigmas, compression_error = tfx.mlsvd(
+S, U, sigmas, compression_error = tfx.mlsvd(
     T, np.linalg.norm(T), 2, options
 )
 print("Core:", S.shape)
@@ -35,7 +35,7 @@ print("Relative compression error:",
       np.linalg.norm(T - T_approx) / np.linalg.norm(T))
 ```
 
-The five returned quantities are the **core tensor** $\mathcal{S}$, the **MLSVD factor matrices** $\mathbf{U}^{(\ell)}$, the **mode-1 unfolding** of the input (returned as `T1_unfolding`), the mode-wise singular-value arrays, and the diagnostic relative compression error (which can be `None` for non-diagnostic display levels). The column ordering of this returned unfolding depends on the MLSVD implementation path; consult `unfold` and `unfold_C` before combining it with other matrices. With compression disabled on dense input, the core is the original tensor, and the factor-matrix, unfolding and singular-value outputs can be `None`.
+The returned quantities are the **core tensor** $\mathcal{S}$, the **MLSVD factor matrices** $\mathbf{U}^{(\ell)}$, the mode-wise singular-value arrays, and the relative compression error (computed when `display > 2` or `display < -1`). When compression is disabled for a dense tensor, the return values are the original tensor, `None`, `None` and `0.0`. A singular-value array may contain `NaN` when the corresponding mode is retained without computing its SVD. For sparse tensors, the compression error is evaluated from the input and core norms without reconstructing the tensor.
 
 ## What controls core size?
 
@@ -48,14 +48,14 @@ The implementation first chooses how many singular components to compute. With `
 ```python
 options.svd_n_components = 5
 options.trunc_dims = [3, 4, 5]
-S, U, _, sigmas, e = tfx.mlsvd(T, np.linalg.norm(T), 2, options)
+S, U, sigmas, e = tfx.mlsvd(T, np.linalg.norm(T), 2, options)
 ```
 
-For dense input, `tol_mlsvd=-1` bypasses compression altogether. This is useful when the tensor already fits in RAM and you need to isolate the effect of the CPD solver. For sparse input, the library instead performs sparse compression.
+For dense input, `tol_mlsvd=-1` bypasses compression altogether. This is useful when the tensor already fits in RAM and you need to isolate the effect of the CPD solver. For sparse input, the library instead performs sparse compression with `tol_mlsvd=1e-16`. Setting `tol_mlsvd=0` disables energy-based truncation but does not remove the initial component limit or explicit truncation.
 
 ## Why solving on the core works
 
-Let $\widetilde{\mathbf{U}}^{(\ell)}$ be the retained MLSVD factor matrices, whose columns are orthonormal left singular vectors of the corresponding unfoldings $\mathbf{T}_{(\ell)}$. Using the notation of Sections 2.1 and 4.1.1 of the thesis, define the truncated core
+Let $\widetilde{\mathbf{U}}^{(\ell)}$ be the retained MLSVD factor matrices, whose columns form orthonormal retained subspaces. Using the notation of Sections 2.1 and 4.1.1 of the thesis, define the truncated core
 
 $$
 \widetilde{\mathcal{S}}=((\widetilde{\mathbf{U}}^{(1)})^T,\ldots,(\widetilde{\mathbf{U}}^{(L)})^T)\cdot\mathcal{T}.
@@ -72,18 +72,18 @@ The first difference is the energy lost by compression. The last term measures t
 ## Select the retained dimensions
 
 - `test_truncation(T, trunc_list)` evaluates a list of candidate truncations for a dense tensor.
-- `find_mlsvd(T, ...)` tests successive singular-component counts and returns the selected core, MLSVD factor matrices, singular values, error history and mode ordering.
+- `find_mlsvd(T, ...)` tests successive singular-component counts and returns the selected component count, error history, core tensor, MLSVD factor matrices and singular values.
 - `multirank_approx(T, multi_rank, options)` returns a dense low-multilinear-rank approximation, not a CPD.
 
 Example of a bounded component search:
 
 ```python
-n, history, S, U, sigmas, ordering = tfx.find_mlsvd(
+n, history, S, U, sigmas = tfx.find_mlsvd(
     T, options=tfx.make_options(), plot=False,
     trials=2, step=1, tol=1e-8, Rmax=8
 )
 ```
 
-The selection is numerical and heuristic. If `find_mlsvd` reorders modes, restore the ordering of the core CPD factor matrices and the MLSVD factor matrices with `unsort_dims` before uncompressing a CPD of the core. `cpd` itself performs this ordering restoration automatically.
+The selection is numerical and heuristic. The relative error for the selected component count is `history[n - 1]`; entries corresponding to untested counts can be `NaN`. To compute a CPD from the selected core, set `tol_mlsvd=-1` and multiply each core CPD factor matrix by its corresponding MLSVD factor matrix.
 
 See [Out-of-core computation](out_of_core.md) for how the same ideas apply when the coordinate data cannot fit in memory.

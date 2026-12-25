@@ -10,11 +10,11 @@ Tensor Fox provides several numerical strategies for the same low-rank approxima
 The main workflow, adapted from Figure 4.1 of the author's thesis. The sparse and CPD-TTD branches extend the original dGN pipeline.
 ```
 
-1. Validate the requested rank and dimensions and reorder modes internally when useful.
+1. Validate the requested rank and dimensions.
 2. Compute a truncated MLSVD, normally reducing the dimensions of the problem. Sparse input requires this stage.
 3. Construct a starting CPD in the compressed space.
 4. Compute a CPD using dGN, ALS or the CPD-TTD strategy.
-5. Uncompress the factor matrices and restore the original mode order. For dense dGN/ALS, an optional refinement can operate in the original space.
+5. Uncompress the factor matrices. For dense dGN/ALS, an optional refinement can operate in the original space.
 6. Evaluate the approximation error.
 
 If the MLSVD factor matrices are $\widetilde{\mathbf{U}}^{(\ell)}$ and the core CPD factor matrices are $\mathbf{W}^{(\ell)}$, the uncompressed CPD factor matrices are $\widetilde{\mathbf{W}}^{(\ell)}=\widetilde{\mathbf{U}}^{(\ell)}\mathbf{W}^{(\ell)}$, as in Section 4.1.4 of the thesis. This avoids repeatedly solving the optimization problem in all original dimensions.
@@ -66,6 +66,6 @@ This fragment assumes you already have `T`, `R` and `import TensorFox as tfx`. S
 
 ## Initialization and nonconvexity
 
-`random` initializes factor matrices from Gaussian draws. `smart` and `smart_random` exploit the MLSVD core. You can also supply a list of starting factor matrices in the original mode order. None of these strategies guarantees the global optimum of the CPD objective. A sensible experimental workflow compares multiple starts at a fixed rank before changing the rank or declaring a model inadequate.
+`random` initializes factor matrices from Gaussian draws. `smart` and `smart_random` exploit the MLSVD core. You can also supply a list of starting factor matrices matching the input tensor dimensions. None of these strategies guarantees the global optimum of the CPD objective. A sensible experimental workflow compares multiple starts at a fixed rank before changing the rank or declaring a model inadequate.
 
 For the underlying derivations, see thesis chapters 2-4, especially sections 3.5, 4.1 and 4.6 in [References](references.md).

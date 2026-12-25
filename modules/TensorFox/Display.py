@@ -100,7 +100,7 @@ def infotens(T, mlsvd=True, rank=True):
         options = aux.make_options(options)
         print('Computing multilinear rank...')
         print('------------------------------------')
-        S, U, UT, sigmas, rel_error = cmpr.mlsvd(T, Tsize, R_gen, options)
+        S, U, sigmas, rel_error = cmpr.mlsvd(T, Tsize, R_gen, options)
         print('Estimated multirank(T) =', S.shape)
         print('|T - (U_1, ..., U_' + str(L) + ')*S|/|T| =', rel_error)
         print()

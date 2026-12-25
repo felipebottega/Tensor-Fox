@@ -20,7 +20,7 @@ import TensorFox.Conversion as cnv
 import TensorFox.MultilinearAlgebra as mlinalg
 
 
-def starting_point(T, Tsize, S, U, R, ordering, options, out_of_core=False):
+def starting_point(T, Tsize, S, U, R, options, out_of_core=False):
     """
     This function generates a starting point to begin the iterations. There are four options:
     
@@ -50,10 +50,6 @@ def starting_point(T, Tsize, S, U, R, ordering, options, out_of_core=False):
     R : int
         the desired rank.
 
-    ordering : list of ints
-        Since the cpd may change the index ordering, this list may be necessary if the user gives an initialization,
-        which will be based on the original ordering.
-
     options : class
 
     out_of_core : bool
@@ -77,9 +73,9 @@ def starting_point(T, Tsize, S, U, R, ordering, options, out_of_core=False):
         start = time.time()
     if type(initialization) == list:
         if U is None:
-            init_factors = [initialization[ordering[l]].copy() for l in range(L)]
+            init_factors = [initialization[l].copy() for l in range(L)]
         else:
-            init_factors = [dot(U[l].T, initialization[ordering[l]]) for l in range(L)]
+            init_factors = [dot(U[l].T, initialization[l]) for l in range(L)]
 
     elif initialization == 'random':
         scale = (np.linalg.norm(S)**2 / (R * mlinalg.multiply_dims(dims)))**(1/(2*L))

@@ -94,26 +94,23 @@ Supply the original dimensions from the dataset metadata, not merely the maxima 
 
 ## Advanced: explicit disk-backed MLSVD
 
-For an existing `[data, idxs, dims]` with memory-mapped arrays, the following preserves the physical coordinate columns while reordering modes logically:
+For an existing `[data, idxs, dims]` with memory-mapped arrays, compute the MLSVD as follows:
 
 ```python
 T = [data, idxs, dims]  # dims: original dataset dimensions
 Tsize = tfx.sparse_norm_out_of_core(data, idxs, dims)
-T_sorted, ordering = tfx.sort_dims(T)
 options = tfx.make_options()
 options.display = 3
-S, U, _, sigmas, e = tfx.mlsvd(
-    T_sorted, Tsize, 5, options, ordering=ordering
-)
+S, U, sigmas, e = tfx.mlsvd(T, Tsize, 5, options)
 ```
 
-The `ordering` argument is required for a memory-mapped sparse input. If no sorting is performed, use `np.arange(len(dims))`. When fitting the core separately, use the same rank, multiply each core CPD factor matrix $\mathbf{W}^{(\ell)}$ by its corresponding MLSVD factor matrix $\widetilde{\mathbf{U}}^{(\ell)}$, then restore the original mode order:
+When fitting the core separately, multiply each core CPD factor matrix $\mathbf{W}^{(\ell)}$ by its corresponding MLSVD factor matrix $\widetilde{\mathbf{U}}^{(\ell)}$:
 
 ```python
 core_options = tfx.make_options()
 core_options.tol_mlsvd = -1
 B, core_output = tfx.cpd(S, 5, core_options)
-factors = tfx.unsort_dims([A @ C for A, C in zip(U, B)], ordering)
+factors = [A @ C for A, C in zip(U, B)]
 full_error = tfx.sparse_residual_out_of_core(
     data, idxs, dims, Tsize, factors
 )

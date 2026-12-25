@@ -11,7 +11,7 @@ import sys
 import psutil
 from copy import deepcopy
 import numpy as np
-from numpy import diag, dot, argsort, array, size, inf, moveaxis, arange, ndarray, unique, uint64, log10
+from numpy import diag, dot, argsort, array, asarray, size, inf, moveaxis, arange, ndarray, unique, uint64, log10
 from numpy.linalg import norm, pinv
 from numpy.random import randn, randint
 import scipy.io
@@ -147,13 +147,13 @@ def sort_dims(T):
         out_of_core = isinstance(data, np.memmap) or isinstance(idxs, np.memmap)
 
         if not out_of_core:
-            idxs = array(idxs, dtype=uint64)
+            idxs = asarray(idxs, dtype=uint64)
 
         dims = array(dims)
         ordering = argsort(-dims)
         dims = tuple(dims[ordering])
 
-        if not out_of_core:
+        if not out_of_core and not np.array_equal(ordering, arange(len(dims))):
             idxs = idxs[:, ordering]
 
         T_sorted = [data, idxs, dims]
@@ -187,9 +187,9 @@ def sparse_tensor_info(T):
     print('    Dimensions =', tuple(map(int, dims)))
     print('    nnz =', len(data))
     print('    Sparsity level =', round(sparsity, 12), '%')
-    print('    data dtype =', np.asarray(data).dtype, '| idxs dtype =', np.asarray(idxs).dtype)
-    bytes_data = data.nbytes if hasattr(data, 'nbytes') else np.asarray(data).nbytes
-    bytes_idxs = idxs.nbytes if hasattr(idxs, 'nbytes') else np.asarray(idxs).nbytes
+    print('    data dtype =', asarray(data).dtype, '| idxs dtype =', asarray(idxs).dtype)
+    bytes_data = data.nbytes if hasattr(data, 'nbytes') else asarray(data).nbytes
+    bytes_idxs = idxs.nbytes if hasattr(idxs, 'nbytes') else asarray(idxs).nbytes
     print('    Sparse arrays size = {:.3f} GiB'.format((bytes_data + bytes_idxs) / 1024**3))
 
     return
@@ -221,7 +221,7 @@ def sparse_norm_out_of_core(data, idxs, dims):
     if np.ndim(data) != 1 or np.ndim(idxs) != 2 or idxs.shape != (len(data), len(dims)):
         raise ValueError('Expected data.shape=(nnz,) and idxs.shape=(nnz, L).')
 
-    if np.asarray(data).dtype.kind != 'f' or np.asarray(idxs).dtype.kind not in 'iu':
+    if asarray(data).dtype.kind != 'f' or asarray(idxs).dtype.kind not in 'iu':
         raise ValueError('data must be floating point and idxs must be integer arrays.')
 
     if any(int(d) <= 0 for d in dims):
@@ -330,7 +330,7 @@ def sparse_residual_out_of_core(data, idxs, dims, Tsize, factors):
 
 def unsort_dims(factors, ordering):
     """
-    Put the CPD factors to their original dimension ordering.
+    Restore the original ordering of a list of objects associated with the tensor modes.
     """
     
     L = len(factors)
@@ -341,15 +341,16 @@ def unsort_dims(factors, ordering):
     return new_factors
 
 
-def output_info(T1, Tsize, T1_approx, 
+def output_info(relative_error, 
                 step_sizes_main, step_sizes_refine, 
                 errors_main, errors_refine, 
                 improv_main, improv_refine, 
                 gradients_main, gradients_refine, 
                 stop_main, stop_refine, init_factors,
-                options, relative_error=None):
+                options):
     """
-    Constructs the class containing the information of all relevant outputs relative to the computation a CPD.
+    Constructs the class containing the information of all relevant outputs relative to the computation of a CPD.
+    The relative error is computed by the caller.
     """
 
     if options.refine:
@@ -357,20 +358,7 @@ def output_info(T1, Tsize, T1_approx,
     else:
         num_steps = size(step_sizes_main)
 
-    if relative_error is not None:
-        rel_error = relative_error
-    elif options.refine:
-        rel_error = errors_refine[-1]
-    elif type(T1) == ndarray:
-        rel_error = crt.fastnorm(T1, T1_approx)/Tsize
-
-    # In the sparse case, the variable T1 is the triple T = [data, idxs, dims] and T1_approx is the variable factors.
-    # We keep the original variable names used for the dense case but this distinction is important to know.
-    else:
-        data, idxs, dims = T1
-        idxs = array(idxs)
-        factors = T1_approx
-        rel_error = mlinalg.sparse_cpd_error(data, idxs, dims, Tsize, factors)
+    rel_error = relative_error
 
     class output:
         def __init__(self):

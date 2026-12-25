@@ -44,11 +44,9 @@ class DenseCPDTests(unittest.TestCase):
                                       tol_mlsvd=-1 if compression == 'none' else 1e-16,
                                       mlsvd_method='seq' if compression == 'none' else compression,
                                       svd_n_components=2)
-                        with patch.object(main, 'cpd2unfold1', wraps=main.cpd2unfold1) as unfold:
-                            f, out = tfx.cpd(T, 2, opt)
+                        f, out = tfx.cpd(T, 2, opt)
                         assert_cpd(self, T, f, out, 2, target=0.2)
                         self.assertEqual(out.stop[1] == 8, not refine)
-                        self.assertEqual(unfold.call_count, int(compression != 'none' and not refine))
                         self.assertEqual(out.num_steps, sum(map(len, out.step_sizes)) if refine else len(out.step_sizes[0]))
                         if refine:
                             self.assertAlmostEqual(out.rel_error, min(out.errors[1]), places=9)

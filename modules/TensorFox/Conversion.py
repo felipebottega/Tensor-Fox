@@ -7,6 +7,7 @@
 # Python modules
 import os
 import gzip
+import math
 import time
 import random
 from pathlib import Path
@@ -143,7 +144,7 @@ def cpd2unfold1(T1_approx, factors):
 
     L = len(fs)
     R = fs[0].shape[1]
-    split = L//2
+    split = mlinalg.balanced_split(tuple(W.shape[0] for W in fs))
 
     A = fs[0]
     for l in range(1, split):
@@ -195,7 +196,7 @@ def cpd_error(T, factors, Tsize=None, block_bytes=None):
 
     L = len(fs)
     R = fs[0].shape[1]
-    split = L//2
+    split = mlinalg.balanced_split(tuple(W.shape[0] for W in fs))
 
     # Split the factors into two Khatri-Rao products.
     A = fs[0]
@@ -253,21 +254,50 @@ def cpd_error(T, factors, Tsize=None, block_bytes=None):
 
 def dense_cpd_error(T, factors):
     """
-    Computes the Frobenius norm of the difference between T and its CPD approximation, avoiding copies of contiguous 
-    tensors.
+    Compute the Frobenius norm of the residual of a dense CPD. Reuse the physical mode ordering when possible,
+    and selectively repack moderately sized tensors to reduce the Khatri-Rao workspace.
     """
     
+    order = tuple(sorted(range(T.ndim), key=lambda i: abs(T.strides[i]), reverse=True))
+    view = T.transpose(order)
+    
+    if view.flags.c_contiguous:
+        T = view
+        factors = [factors[i] for i in order]
+    if T.nbytes <= 128*1024**2 and T.ndim <= 12:
+        if T.flags.f_contiguous and not T.flags.c_contiguous:
+            T = T.T
+            factors = factors[::-1]
+        if T.flags.c_contiguous:
+            dims = T.shape
+            total = math.prod(dims)
+            split = mlinalg.balanced_split(dims)
+            p = math.prod(dims[:split]); q = total//p
+            old_cost = p+q
+            best = (old_cost, tuple(range(T.ndim)))
+            # Every bipartition once; preserve order inside both groups.
+            for mask in range(1, (1<<T.ndim)-1, 2):
+                left = tuple(i for i in range(T.ndim) if mask & (1<<i))
+                right = tuple(i for i in range(T.ndim) if not mask & (1<<i))
+                p = math.prod(dims[i] for i in left)
+                cost = p+total//p
+                if cost < best[0]:
+                    best = (cost, left+right)
+            saved = (old_cost-best[0])*factors[0].shape[1]*factors[0].dtype.itemsize
+            if best[0]*2 <= old_cost and saved >= T.nbytes:
+                T = np.ascontiguousarray(T.transpose(best[1]))
+                factors = [factors[i] for i in best[1]]
+                
+    block_bytes = 128*1024**2
     if T.flags.c_contiguous:
         T1 = T.ravel(order='C').reshape((T.shape[-1], -1), order='F')
-        return cpd_error(T1, factors[::-1])
-
+        return cpd_error(T1, factors[::-1], block_bytes=block_bytes)
     elif T.flags.f_contiguous:
         T1 = T.reshape((T.shape[0], -1), order='F')
-        return cpd_error(T1, factors)
-
+        return cpd_error(T1, factors, block_bytes=block_bytes)
     else:
         T1 = unfold_C(T, 1)
-        return cpd_error(T1, factors)
+        return cpd_error(T1, factors, block_bytes=block_bytes)
 
 
 def sparse2dense(data, idxs, dims):

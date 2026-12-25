@@ -14,11 +14,11 @@ For dGN and ALS, the object returned by `cpd` contains:
 | `accuracy` | `max(0, 100 * (1 - rel_error))`. A reconstruction score, not a classification metric. |
 | `num_steps` | Number of iterations counted by the implementation. |
 | `errors` | Two arrays: main and refinement iteration histories. These need not equal the full final error if compression was used. |
-| `step_sizes` | Norms of the parameter steps. |
-| `improv` | Changes in the iterative residual. |
-| `gradients` | Gradient-norm history where available. |
+| `step_sizes` | Relative parameter-step norms for dGN; absolute parameter-step norms for ALS. |
+| `improv` | Absolute changes in the iterative relative residual (after the first iteration). |
+| `gradients` | Infinity norm of the gradient for dGN; a residual-change/step-size proxy for ALS. |
 | `stop` | Termination codes for main and refinement stages. |
-| `init_factors` | Starting factors in the solver's working coordinates. |
+| `init_factors` | Starting factors in the solver's working coordinates; not directly reusable on the original input after compression. |
 | `options` | Options associated with the computation. |
 | `conditioning` | Optional condition-related diagnostics. |
 
@@ -48,7 +48,7 @@ Zero residuals cannot be plotted on a logarithmic scale. The histories record it
 
 ### Stopping codes
 
-The main-stage stop codes reported by `stop_msg()` are:
+The main-stage stop codes are:
 
 | Code | Reason |
 | ---: | --- |
@@ -56,10 +56,10 @@ The main-stage stop codes reported by `stop_msg()` are:
 | 1 | Step small enough |
 | 2 | Improvement small enough |
 | 3 | Gradient small enough |
-| 4 | Average error increased |
+| 4 | Decrease between successive average-error windows is at most `tol_improv` |
 | 5 | Iteration limit reached |
 | 6 | Divergence detected |
-| 7 | Average improvement too small relative to the average error |
+| 7 | Average absolute error change is less than `1e-3` times the recent average error |
 | 8 | No refinement performed (refinement stage only) |
 
 A stopping condition is not a certificate of a global optimum.
@@ -110,7 +110,7 @@ print("Per-mode bounds:", mode_bounds)
 
 If a computed approximation has error $e_R$ then, in exact arithmetic, the unknown infimum lies in $[b_R,e_R]$. A small gap means the residual is close to the best possible residual at that rank, even if the factors are not uniquely determined. A zero bound does **not** prove that the rank of the tensor is at most $R$.
 
-The routine allocates dense unfolding/Gram intermediates. Do not call it blindly on a huge tensor. For an MLSVD run, Tensor Fox also offers `estimate_cpd_error(Tsize, sigmas, R, dims)`, which reuses computed singular values. With sequential compression or approximate SVD this is only an estimate, not a rigorous lower bound on the original tensor. Numerical cancellation can affect estimates near the square root of machine precision.
+The routine allocates dense unfolding/Gram intermediates. Do not call it blindly on a huge tensor. For an MLSVD run, Tensor Fox also offers `estimate_cpd_error(Tsize, sigmas, R, dims)`, which reuses computed singular values. With sequential compression or approximate SVD this is only an estimate, not a rigorous lower bound on the original tensor. Modes with too few computed singular values or nonfinite leading singular values are skipped unless the requested rank already covers the full unfolding dimension. If no mode contributes, the estimate is `NaN`. Numerical cancellation can affect estimates near the square root of machine precision.
 
 ## Repeated runs and conditioning
 

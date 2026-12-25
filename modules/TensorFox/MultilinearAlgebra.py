@@ -28,6 +28,7 @@ import numpy as np
 from numpy import dot, zeros, empty, float64, array, sort, ceil, identity, argmax, inf, sqrt, arange
 from numpy.linalg import norm, svd
 import scipy as scp
+from functools import lru_cache
 from scipy.sparse import csr_matrix, coo_matrix
 from numba import njit, prange, get_num_threads
 from contextlib import ExitStack
@@ -189,7 +190,7 @@ def multirank_approx(T, multi_rank, options):
     options.display = 0
     options.trunc_dims = multi_rank
     R_gen = int(ceil( multiply_dims(sorted_dims)/(np.sum(sorted_dims) - L + 1) ))
-    S, U, UT, sigmas, _ = cmpr.mlsvd(T, Tsize, R_gen, options)
+    S, U, sigmas, _ = cmpr.mlsvd(T, Tsize, R_gen, options)
     if U is None:
         return S.copy()
 
@@ -1792,3 +1793,35 @@ def sparse_multilin_mult_out_of_core(UT, data, idxs, ordering, block_size=SPARSE
         S = np.ascontiguousarray(S)
 
     return S
+
+
+@lru_cache(maxsize=256)
+def balanced_split(dims):
+    """
+    Find the contiguous partition of the tensor modes that minimizes the largest product of dimensions.
+
+    Parameters
+    ----------
+    dims : tuple of ints
+        Dimensions of the tensor in the order used for the contractions.
+
+    Returns
+    -------
+    split : int
+        Number of modes in the first group. Ties favor the middle of the sequence of modes.
+    """
+
+    L = len(dims)
+    total = math.prod(dims)
+    p = 1
+    best = None
+    split = L//2
+
+    for k in range(1, L):
+        p *= dims[k-1]
+        key = (max(p, total//p), abs(k-L//2))
+        if best is None or key < best:
+            best = key
+            split = k
+
+    return split

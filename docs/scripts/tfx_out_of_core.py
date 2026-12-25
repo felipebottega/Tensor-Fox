@@ -1,4 +1,4 @@
-"""Runnable example from the Tensor Fox user guide (2.3.0 source tree)."""
+"""Runnable example from the Tensor Fox user guide."""
 
 from pathlib import Path
 from tempfile import TemporaryDirectory

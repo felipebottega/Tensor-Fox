@@ -1,6 +1,6 @@
 # Tensor Fox tests
 
-Run these tests in an environment with Tensor Fox installed (the suite targets version 2.5.0 (the `tfx_final56` source snapshot)). The runner uses Python's standard `unittest` module and returns exit status 1 if any test fails. It prints the version and path of the imported package to help avoid testing an unintended installation.
+Run these tests in an environment with Tensor Fox installed (the suite targets version 2.6.0). The runner uses Python's standard `unittest` module and returns exit status 1 if any test fails. It prints the version and path of the imported package to help avoid testing an unintended installation.
 
 ```sh
 python make_tests.py
@@ -20,7 +20,7 @@ The command runs the entire suite in one pass. Failures and errors are reported 
 | `sparse_tensors.py` | All documented sparse input representations, in-memory and out-of-core paths, mode ordering, orders 3 through 12, rank-two higher-order tensors, external merge, sparse fallback, temporary file and mapping ownership |
 | `core_solver_tests.py` | dGN gradient and matrix-free Gauss-Newton products against an independent Jacobian for every supported order, regularized CG against a dense linear solve, DogLeg steps, rank-two CPD for all orders with and without compression, noisy and nearly collinear factors at different scales, rank-eight compression and refinement, TT cores and TT error for all orders, and TTCPD with dGN inner solves at high orders |
 | `compression_core_tests.py` | Dense MLSVD subspaces and core against independent NumPy SVDs, implicit Gram products with long fibers and reordered modes, blocked sparse contractions, stable large-path smart initialization sorting, merged rank-one fibers, high-order disk-backed dGN, parallel CSR Gram products, and a huge logical sparse tensor without dense materialization |
-| `regression_tests.py` | Blocked CPD error, mixed dtypes and memory layouts, foldback, CPD error bounds, option preservation, ALS best factors, memory heuristic, sparse norm, projected truncation, implicit zeros, strided mappings, invalid inputs, GZIP sampling and PCA energy retention |
+| `regression_tests.py` | Blocked CPD error, mixed dtypes and memory layouts, foldback, CPD error bounds, option preservation, ALS best factors, memory heuristic, sparse norm, projected and asymmetric truncation, implicit zeros, strided mappings, invalid inputs, GZIP sampling and PCA energy retention |
 
 Errors are checked against an independent NumPy reference based on outer products. Solver accuracy is assessed using numerical tolerances, not equality of individual factor matrices or an exact iteration count. Sparse residuals near zero permit an absolute tolerance of `5e-8` to account for cancellation in the squared-norm formula. Mocked memory limits force the fallback and multiple-run external sorting paths without exhausting RAM. The external sort test requires `zstandard`, accounts for the codec context budget, and runs the actual stable merge with both RAM and compressed-disk final storage. It also checks indexed windows (including backward and cross-frame reads), implicit Gram products, retained-fiber core contractions, and cleanup. The blocked contraction test uses the unified out-of-core routine for every tested order, including order 3. Mocked iteration histories make best-versus-last regressions deterministic.
 

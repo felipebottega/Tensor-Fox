@@ -1,4 +1,4 @@
-"""Runnable example from the Tensor Fox user guide (2.3.0 source tree)."""
+"""Runnable example from the Tensor Fox user guide."""
 
 import numpy as np
 import TensorFox as tfx

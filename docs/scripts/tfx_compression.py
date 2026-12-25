@@ -1,4 +1,4 @@
-"""Runnable example from the Tensor Fox user guide (2.3.0 source tree)."""
+"""Runnable example from the Tensor Fox user guide."""
 
 import numpy as np
 import TensorFox as tfx
@@ -9,7 +9,7 @@ options = tfx.make_options()
 options.num_threads = 1
 options.display = 3
 
-S, U, T1_unfolding, sigmas, compression_error = tfx.mlsvd(
+S, U, sigmas, compression_error = tfx.mlsvd(
     T, np.linalg.norm(T), 2, options
 )
 print("Core:", S.shape)
@@ -22,10 +22,10 @@ print("Relative compression error:",
 
 options.svd_n_components = 5
 options.trunc_dims = [3, 4, 5]
-S, U, _, sigmas, e = tfx.mlsvd(T, np.linalg.norm(T), 2, options)
+S, U, sigmas, e = tfx.mlsvd(T, np.linalg.norm(T), 2, options)
 
 
-n, history, S, U, sigmas, ordering = tfx.find_mlsvd(
+n, history, S, U, sigmas = tfx.find_mlsvd(
     T, options=tfx.make_options(), plot=False,
     trials=2, step=1, tol=1e-8, Rmax=8
 )

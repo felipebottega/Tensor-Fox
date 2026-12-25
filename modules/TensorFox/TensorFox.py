@@ -35,7 +35,7 @@ References
 
 # Python modules
 import numpy as np
-from numpy import inf, dot, empty, array, nanargmin, log10, arange, ndarray, uint64, float64
+from numpy import inf, dot, empty, array, asarray, nanargmin, log10, arange, ndarray, uint64, float64
 from numpy.linalg import norm
 import sys
 import os
@@ -468,14 +468,13 @@ def cpd(T, R, options=None):
         data_orig, idxs_orig, dims_orig = T_orig
         out_of_core = isinstance(data_orig, np.memmap) or isinstance(idxs_orig, np.memmap)
         if not out_of_core:
-            data_orig = array(data_orig, dtype=float64)
-            idxs_orig = array(idxs_orig, dtype=uint64)
+            data_orig = asarray(data_orig, dtype=float64)
+            idxs_orig = asarray(idxs_orig, dtype=uint64)
         dims_orig = array(dims_orig)
         if display != 0:
             sparse_tensor_info(T_orig)
+        T = [data_orig, idxs_orig, dims_orig]
     
-    # Change ordering of indexes to speed-up MLSVD.
-    T, ordering = sort_dims(T)
     
     if type(T) == list:
         Tsize = sparse_norm_out_of_core(data_orig, idxs_orig, dims_orig) if out_of_core else norm(T[0])
@@ -501,9 +500,9 @@ def cpd(T, R, options=None):
 
     # Compute compressed version of T with the MLSVD. We have that T = (U_1,...,U_L)*S.
     if display > 2 or display < -1:
-        S, U, T1, sigmas, best_error = mlsvd(T, Tsize, R, options, ordering=ordering)
+        S, U, sigmas, best_error = mlsvd(T, Tsize, R, options)
     else: 
-        S, U, T1, sigmas, _ = mlsvd(T, Tsize, R, options, ordering=ordering)
+        S, U, sigmas, _ = mlsvd(T, Tsize, R, options)
 
     if display != 0:
         if multiply_dims(array(S.shape) == array(dims)):
@@ -561,20 +560,10 @@ def cpd(T, R, options=None):
     # Compute error.
     if profile:
         start = time.time()
-    if U is None or type(T1) == ndarray:
-        if U is None:
-            rel_error = dense_cpd_error(T, factors)/Tsize
-        else:
-            T1_approx = empty(T1.shape)
-            T1_approx = cpd2unfold1(T1_approx, factors)
-            rel_error = fastnorm(T1, T1_approx)/Tsize
-
-        # Go back to the original dimension ordering.
-        factors = unsort_dims(factors, ordering)
-    else:
-        # Go back to the original dimension ordering (sparse case).
-        factors = unsort_dims(factors, ordering)
+    if type(T) == list:
         rel_error = rel_error_core if out_of_core else sparse_cpd_error(data_orig, idxs_orig, dims_orig, Tsize, factors)
+    else:
+        rel_error = dense_cpd_error(T, factors)/Tsize
     if profile:
         end = time.time()
         print(f"    [profile] CPD final error: {round(end - start, 7)} seconds | RAM: {memory_usage():.3f} GiB")
@@ -737,14 +726,13 @@ def tricpd(T, R, options):
         data_orig, idxs_orig, dims_orig = T_orig
         out_of_core = isinstance(data_orig, np.memmap) or isinstance(idxs_orig, np.memmap)
         if not out_of_core:
-            data_orig = array(data_orig, dtype=float64)
-            idxs_orig = array(idxs_orig, dtype=uint64)
+            data_orig = asarray(data_orig, dtype=float64)
+            idxs_orig = asarray(idxs_orig, dtype=uint64)
         dims_orig = array(dims_orig)
         if display != 0:
             sparse_tensor_info(T_orig)
+        T = [data_orig, idxs_orig, dims_orig]
     
-    # Change ordering of indexes to speed-up MLSVD.
-    T, ordering = sort_dims(T)     
 
     if type(T) == list:
         Tsize = sparse_norm_out_of_core(data_orig, idxs_orig, dims_orig) if out_of_core else norm(T[0])
@@ -774,9 +762,9 @@ def tricpd(T, R, options):
     
     # Compute compressed version of T with the MLSVD. We have that T = (U_1, ..., U_L)*S.
     if display > 2 or display < -1:
-        S, U, T1, sigmas, best_error = mlsvd(T, Tsize, R, options, ordering=ordering)
+        S, U, sigmas, best_error = mlsvd(T, Tsize, R, options)
     else:
-        S, U, T1, sigmas, _ = mlsvd(T, Tsize, R, options, ordering=ordering)
+        S, U, sigmas, _ = mlsvd(T, Tsize, R, options)
     dims_cmpr = S.shape
 
     # When the tensor is symmetric we want S to have equal dimensions. 
@@ -805,9 +793,9 @@ def tricpd(T, R, options):
         
     # Generate initial to start d
     if display > 2 or display < -1:
-        init_factors, init_error = starting_point(T, Tsize, S, U, R, ordering, options, out_of_core=type(T) == list and out_of_core)
+        init_factors, init_error = starting_point(T, Tsize, S, U, R, options, out_of_core=type(T) == list and out_of_core)
     else:  
-        init_factors = starting_point(T, Tsize, S, U, R, ordering, options, out_of_core=type(T) == list and out_of_core)
+        init_factors = starting_point(T, Tsize, S, U, R, options, out_of_core=type(T) == list and out_of_core)
     
     if display > 0:
         print('-----------------------------------------------------------------------------------------------')        
@@ -864,12 +852,7 @@ def tricpd(T, R, options):
             print('Computing refinement of solution') 
      
         if display > 2:
-            if U is None:
-                init_error = dense_cpd_error(T, factors)/Tsize
-            else:
-                T1_approx = empty(T1.shape)
-                T1_approx = cpd2unfold1(T1_approx, factors)
-                init_error = fastnorm(T1, T1_approx)/Tsize
+            init_error = dense_cpd_error(T, factors)/Tsize
             print('    Initial guess relative error = {:5e}'.format(init_error))
 
         if display > 0:
@@ -895,34 +878,19 @@ def tricpd(T, R, options):
     # Compute error.
     if profile:
         start = time.time()
-    if U is None or type(T1) == ndarray:
-        rel_error = dense_cpd_error(T, factors)/Tsize if U is None or refine else None
-        T1_approx = None if rel_error is not None else cpd2unfold1(empty(T1.shape), factors)
-
-        # Go back to the original dimension ordering.
-        factors = unsort_dims(factors, ordering)
-        init_factors = unsort_dims(init_factors, ordering)
-
-        # Save and display final informations.
-        output = output_info(T1, Tsize, T1_approx,
-                                 step_sizes_main, step_sizes_refine,
-                                 errors_main, errors_refine,
-                                 improv_main, improv_refine,
-                                 gradients_main, gradients_refine,
-                                 stop_main, stop_refine, init_factors,
-                                 options, relative_error=rel_error)
+    if type(T) == list:
+        rel_error = rel_error_core if out_of_core else sparse_cpd_error(data_orig, idxs_orig, dims_orig, Tsize, factors)
     else:
-        # Go back to the original dimension ordering (sparse case).
-        factors = unsort_dims(factors, ordering)
+        rel_error = dense_cpd_error(T, factors)/Tsize
 
-        # Save and display final informations.
-        output = output_info(T_orig, Tsize, factors,
-                                 step_sizes_main, step_sizes_refine,
-                                 errors_main, errors_refine,
-                                 improv_main, improv_refine,
-                                 gradients_main, gradients_refine,
-                                 stop_main, stop_refine, init_factors,
-                                 options, relative_error=rel_error_core if out_of_core else None)
+    # Save and display final information.
+    output = output_info(rel_error,
+                         step_sizes_main, step_sizes_refine,
+                         errors_main, errors_refine,
+                         improv_main, improv_refine,
+                         gradients_main, gradients_refine,
+                         stop_main, stop_refine, init_factors,
+                         options)
     if profile:
         end = time.time()
         print(f"    [profile] CPD final error and output: {round(end - start, 7)} seconds | RAM: {memory_usage():.3f} GiB")
@@ -963,7 +931,6 @@ def bicpd(T, R, fixed_factor, options):
     # Set the other variables.
     m, n, p = T.shape
     Tsize = norm(T)
-    ordering = [0, 1, 2]
                            
     # Test consistency of dimensions and rank.
     if profile:
@@ -981,9 +948,9 @@ def bicpd(T, R, fixed_factor, options):
 
     # Compute compressed version of T with the MLSVD. We have that T = (U1, U2, U3)*S.
     if display > 2 or display < -1:
-        S, U, T1, sigmas, best_error = mlsvd(T, Tsize, R, options)
+        S, U, sigmas, best_error = mlsvd(T, Tsize, R, options)
     else:
-        S, U, T1, sigmas, _ = mlsvd(T, Tsize, R, options)
+        S, U, sigmas, _ = mlsvd(T, Tsize, R, options)
     R1, R2, R3 = S.shape
     if U is not None:
         U1, U2, U3 = U
@@ -1013,9 +980,9 @@ def bicpd(T, R, fixed_factor, options):
         
     # Generate initial to start d
     if display > 2 or display < -1:
-        [X, Y, Z], init_error = starting_point(T, Tsize, S, U, R, ordering, options)
+        [X, Y, Z], init_error = starting_point(T, Tsize, S, U, R, options)
     else:  
-        [X, Y, Z] = starting_point(T, Tsize, S, U, R, ordering, options)
+        [X, Y, Z] = starting_point(T, Tsize, S, U, R, options)
     init_factors = deepcopy([X, Y, Z])
 
     # Discard the factor computed in start_point and use the previous one. Then project it on the compressed space.
@@ -1092,8 +1059,7 @@ def bicpd(T, R, fixed_factor, options):
         temp_factors = [X, fixed_factor[0], Z]
     elif fixed_factor[1] == 2:
         temp_factors = [X, Y, fixed_factor[0]]
-    rel_error = dense_cpd_error(T, temp_factors)/Tsize if U is None and not refine else None
-    T1_approx = None if U is None else cpd2unfold1(empty(T1.shape), temp_factors)
+    rel_error = dense_cpd_error(T, temp_factors)/Tsize
     
     # Save and display final information.
     step_sizes_refine = array([0])
@@ -1101,13 +1067,13 @@ def bicpd(T, R, fixed_factor, options):
     improv_refine = array([0]) 
     gradients_refine = array([0]) 
     stop_refine = 5 
-    output = output_info(T1, Tsize, T1_approx,
+    output = output_info(rel_error,
                              step_sizes_main, step_sizes_refine,
                              errors_main, errors_refine,
                              improv_main, improv_refine,
                              gradients_main, gradients_refine,
                              stop_main, stop_refine, init_factors,
-                             options, relative_error=rel_error)
+                             options)
     if profile:
         end = time.time()
         print(f"    [profile] CPD final error and output: {round(end - start, 7)} seconds | RAM: {memory_usage():.3f} GiB")
@@ -1321,9 +1287,6 @@ def find_mlsvd(T, options=None, plot=True, trials=3, step=1, tol=1e-14, Rmax=Non
 
     sigmas : list of float 1-D arrays
         List with arrays of the sigmas associated to S.
-
-    ordering : list of ints
-        Since the MLSVD may change the index ordering, this list is necessary to retrieve the original ordering.
     """
 
     # Verify if T is sparse, in which case it will be given as a list with the data.
@@ -1336,15 +1299,12 @@ def find_mlsvd(T, options=None, plot=True, trials=3, step=1, tol=1e-14, Rmax=Non
 
     # Compute the Frobenius norm of T.
     if type(T) == list:
-        if isinstance(data, np.memmap):
+        if isinstance(data, np.memmap) or isinstance(idxs, np.memmap):
             Tsize = sparse_norm_out_of_core(data, idxs, dims)
         else:
             Tsize = norm(data)
     else:
         Tsize = norm(T)
-
-    # Change ordering of indexes to speed-up MLSVD.
-    T_sorted, ordering = sort_dims(T)
 
     # Set options.
     options = make_options(options)
@@ -1385,8 +1345,8 @@ def find_mlsvd(T, options=None, plot=True, trials=3, step=1, tol=1e-14, Rmax=Non
         best_S, best_U, best_sigmas = None, None, None
 
         for t in range(trials):
-            S, U, T1, sigmas = None, None, None, None
-            S, U, T1, sigmas, rel_error = mlsvd(T_sorted, Tsize, 0, options, ordering=ordering)
+            S, U, sigmas = None, None, None
+            S, U, sigmas, rel_error = mlsvd(T, Tsize, 0, options)
 
             if np.isfinite(rel_error) and rel_error < best_error:
                 best_error = rel_error
@@ -1451,7 +1411,7 @@ def find_mlsvd(T, options=None, plot=True, trials=3, step=1, tol=1e-14, Rmax=Non
         final_S, final_U, final_sigmas = best_mlsvd
 
     # Release decompositions that are no longer needed.
-    del S, U, T1, sigmas
+    del S, U, sigmas
     del best_S, best_U, best_sigmas
     del best_mlsvd, previous_mlsvd
 
@@ -1480,7 +1440,7 @@ def find_mlsvd(T, options=None, plot=True, trials=3, step=1, tol=1e-14, Rmax=Non
         plt.grid()
         plt.show()
 
-    return int(final_svd_n_components), error_per_svd_n_components, final_S, final_U, final_sigmas, ordering
+    return int(final_svd_n_components), error_per_svd_n_components, final_S, final_U, final_sigmas
 
 
 def stats(T, R, options=None, num_samples=100):
@@ -1527,16 +1487,13 @@ def stats(T, R, options=None, num_samples=100):
     options = make_options(options)
 
     # Compute the norm of T.
-    Tsize = norm(T[0]) if type(T) == list else norm(T)
-
-    # Change ordering of indexes to speed-up MLSVD.
-    T_sorted, ordering = sort_dims(T)
-
-    # Comnpute MLSVD.
-    if type(T) == list:
-        S, U, T1, sigmas, error = mlsvd(T_sorted, Tsize, R, options, ordering=ordering)
+    if type(T) == list and (isinstance(data, np.memmap) or isinstance(idxs, np.memmap)):
+        Tsize = sparse_norm_out_of_core(data, idxs, dims)
     else:
-        S, U, T1, sigmas, error = mlsvd(T_sorted, Tsize, R, options)
+        Tsize = norm(T[0]) if type(T) == list else norm(T)
+
+    # Compute MLSVD.
+    S, U, sigmas, error = mlsvd(T, Tsize, R, options)
 
     # INITIALIZE RELEVANT ARRAYS
     
@@ -1556,17 +1513,15 @@ def stats(T, R, options=None, num_samples=100):
         # Compute CPD for the core tensor.
         factors, output = cpd(S, R, options)      
 
-        # Go back to the original dimension ordering.
-        factors_ordered = unsort_dims(factors, ordering)
-        U_ordered = unsort_dims(U, ordering)
-        factors = [np.dot(u, w) for u, w in zip(U_ordered, factors_ordered)]
+        # Use the orthogonal transformations to work in the original space.
+        if U is not None:
+            factors = [np.dot(u, w) for u, w in zip(U, factors)]
 
         # Compute CPD error in the original space.
         if type(T) == list:
             rel_error = sparse_residual_out_of_core(T[0], T[1], T[2], Tsize, factors)
         else:
-            T_approx = cpd2tens(factors)
-            rel_error = norm(T - T_approx)/norm(T)
+            rel_error = dense_cpd_error(T, factors)/Tsize
 
         end = time.time()
 
@@ -1668,16 +1623,13 @@ def foxit(T, R, options=None, bestof=1):
     options = make_options(options)
     
     # Compute the norm of T.
-    Tsize = norm(T[0]) if type(T) == list else norm(T)
-
-    # Change ordering of indexes to speed-up MLSVD.
-    T_sorted, ordering = sort_dims(T)
-
-    # Comnpute MLSVD.
-    if type(T) == list:
-        S, U, T1, sigmas, error = mlsvd(T_sorted, Tsize, R, options, ordering=ordering)
+    if type(T) == list and (isinstance(data, np.memmap) or isinstance(idxs, np.memmap)):
+        Tsize = sparse_norm_out_of_core(data, idxs, dims)
     else:
-        S, U, T1, sigmas, error = mlsvd(T_sorted, Tsize, R, options)
+        Tsize = norm(T[0]) if type(T) == list else norm(T)
+
+    # Compute MLSVD.
+    S, U, sigmas, error = mlsvd(T, Tsize, R, options)
 
     for i in range(bestof):
         options.tol_mlsvd = -1    # this options makes the program to skip the compression step, which is unnecessary now
@@ -1685,17 +1637,15 @@ def foxit(T, R, options=None, bestof=1):
         # Compute CPD for the core tensor.
         factors, output = cpd(S, R, options)
         
-        # Go back to the original dimension ordering.
-        factors_ordered = unsort_dims(factors, ordering)
-        U_ordered = unsort_dims(U, ordering)
-        factors = [np.dot(u, w) for u, w in zip(U_ordered, factors_ordered)]
+        # Use the orthogonal transformations to work in the original space.
+        if U is not None:
+            factors = [np.dot(u, w) for u, w in zip(U, factors)]
 
         # Compute CPD error in the original space.
         if type(T) == list:
             rel_error = sparse_residual_out_of_core(T[0], T[1], T[2], Tsize, factors)
         else:
-            T_approx = cpd2tens(factors)
-            rel_error = norm(T - T_approx)/norm(T)
+            rel_error = dense_cpd_error(T, factors)/Tsize
         
         if rel_error < best_error:
             best_error = rel_error

@@ -132,12 +132,12 @@ class NumericalTests(unittest.TestCase):
         idxs = np.argwhere(T != 0).astype(np.int32); data = T[tuple(idxs.T)]
         with mapped(data) as d, mapped(idxs) as i, tempfile.TemporaryDirectory() as root:
             opt = options(svd_n_components=3, out_of_core_tempdir=root)
-            S, U, _, sigmas, _ = cmpr.mlsvd([d, i, T.shape], np.linalg.norm(T), 2, opt, ordering=np.arange(3))
+            S, U, sigmas, _ = cmpr.mlsvd([d, i, T.shape], np.linalg.norm(T), 2, opt)
             np.testing.assert_array_equal(S, T)
             for a, s in zip(U, sigmas):
                 np.testing.assert_array_equal(a, np.eye(3)); self.assertTrue(np.isnan(s).all())
             opt.trunc_dims = [2, 2, 2]
-            S, U, _, sigmas, _ = cmpr.mlsvd([d, i, T.shape], np.linalg.norm(T), 2, opt, ordering=np.arange(3))
+            S, U, sigmas, _ = cmpr.mlsvd([d, i, T.shape], np.linalg.norm(T), 2, opt)
             self.assertEqual(S.shape, (2, 2, 2))
             for a in U:
                 np.testing.assert_allclose(a.T@a, np.eye(2), atol=1e-12)
@@ -202,13 +202,22 @@ class ValidationTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, message):
                         aux.sparse_norm_out_of_core(dm, im, dims)
 
-    def test_ordering_validation(self):
-        d, i, dims, T = sparse_fixture()
-        with mapped(d) as dm, mapped(i) as im:
-            for ordering in (None, [0, 0, 2], [0, 1], [0., 1., 2.], [0, 1, 3]):
-                with self.subTest(ordering=ordering):
-                    with self.assertRaisesRegex(SystemExit, 'ordering parameter'):
-                        cmpr.mlsvd([dm, im, dims], np.linalg.norm(T), 1, options(), ordering=ordering)
+    def test_mlsvd_asymmetric_truncation(self):
+        T = np.random.default_rng(523).normal(size=(3, 5, 4))
+        ranks = [2, 4, 3]
+        opt = options(mlsvd_method='classic', svd_n_components=5,
+                      trunc_dims=ranks.copy(), tol_mlsvd=0)
+        S, U, sigmas, _ = cmpr.mlsvd(T, np.linalg.norm(T), 2, opt)
+        self.assertEqual(S.shape, tuple(ranks))
+        self.assertEqual(opt.trunc_dims, ranks)
+        expected = T
+        for l, (n, r, a, sigma) in enumerate(zip(T.shape, ranks, U, sigmas)):
+            self.assertEqual(a.shape, (n, r))
+            np.testing.assert_allclose(a.T @ a, np.eye(r), atol=1e-12)
+            M = np.moveaxis(T, l, 0).reshape(n, -1)
+            np.testing.assert_allclose(sigma[:r], np.linalg.svd(M, compute_uv=False)[:r], atol=1e-10)
+            expected = np.moveaxis(np.tensordot(a.T, expected, axes=(1, l)), 0, l)
+        np.testing.assert_allclose(S, expected, atol=1e-10)
 
     def test_coordinate_value_validation_and_cleanup_after_failure(self):
         for row in ([0.5, 0, 0, 1], [2, 0, 0, 1], [-1, 0, 0, 1], [0, 0, 0, np.nan]):

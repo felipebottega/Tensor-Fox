@@ -40,7 +40,7 @@ class CompressionCoreTests(unittest.TestCase):
                 for method in ('seq','classic'):
                     with self.subTest(order=L, method=method):
                         np.random.seed(82)
-                        S,U,_,_,_ = cm.mlsvd(T,np.linalg.norm(T),2,options(mlsvd_method=method,svd_n_components=2))
+                        S,U,_,_ = cm.mlsvd(T,np.linalg.norm(T),2,options(mlsvd_method=method,svd_n_components=2))
                         X = T
                         for l,a in enumerate(U):
                             np.testing.assert_allclose(a.T@a,np.eye(a.shape[1]),atol=2e-12)

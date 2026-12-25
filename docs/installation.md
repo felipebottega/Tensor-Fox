@@ -1,6 +1,6 @@
 # Installation
 
-Tensor Fox is distributed on [PyPI](https://pypi.org/project/TensorFox/) as `TensorFox`. The examples in this manual target the 2.3.0 source tree and use Python 3.12 as the recommended reference environment. The package uses NumPy, SciPy and Numba for its numerical computations. A CUDA installation is not required.
+Tensor Fox is distributed on [PyPI](https://pypi.org/project/TensorFox/) as `TensorFox`. The examples in this manual use Python 3.12 as the recommended reference environment. The package uses NumPy, SciPy and Numba for its numerical computations. A CUDA installation is not required.
 
 ## Install the package
 

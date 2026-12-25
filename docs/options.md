@@ -23,13 +23,16 @@ The settings above illustrate more demanding stopping thresholds, not a universa
 | `method` | `'dGN'` | Outer solver: `'dGN'`, `'als'`, or `'ttcpd'`. |
 | `maxiter` | `200` | Maximum iterations for the outer iterative solver. |
 | `tol` | `1e-16` | Relative residual stopping threshold. |
-| `tol_step` | `1e-6` | Threshold for the norm of the change in factor parameters. |
+| `tol_step` | `1e-6` | Threshold for the relative parameter step in dGN or absolute parameter step in ALS. |
 | `tol_improv` | `1e-6` | Threshold for change in the error. |
-| `tol_grad` | `1e-6` | Gradient-norm threshold. |
+| `tol_grad` | `1e-6` | Gradient-norm threshold in dGN; a residual-change/step-size proxy is used in ALS. |
 | `tol_jump` | `10` | Controls rejection of steps with excessive residual growth and use of fallback steps. |
+| `small_cpd_threshold` | `1000` | Maximum working parameter count for the small-problem dGN tolerance override; use `0` to disable it. |
 | `initialization` | `'random'` | Also accepts `'smart'`, `'smart_random'` or a list of initial CPD factor matrices. |
 
-A solver may stop even if the target relative error is not attained, for instance because an improvement threshold is met or the iteration limit is reached. Do not interpret `tol` as an accuracy guarantee. For small dGN problems with $R\sum_\ell \widetilde R_\ell\le1000$ in the working (possibly compressed) space, the implementation sets the residual tolerance to `1e-16` and the step, improvement and gradient tolerances to zero. Check the actual residual rather than assuming that the supplied tolerances are always used unchanged.
+A solver may stop even if the target relative error is not attained, for instance because an improvement threshold is met or the iteration limit is reached. Do not interpret `tol` as an accuracy guarantee. For small dGN problems with $R\sum_\ell \widetilde R_\ell$ at most `small_cpd_threshold` (default 1000) in the working (possibly compressed) space, the implementation sets the residual tolerance to `1e-16` and the step, improvement and gradient tolerances to zero. Set `small_cpd_threshold=0` to disable this override. Check the actual residual rather than assuming that the supplied tolerances are always used unchanged.
+
+User-defined initial factor matrices must match the original input dimensions. `output.init_factors` instead stores the solver initialization in its working space; do not reuse those matrices directly for the original tensor if it was compressed.
 
 ## Inner solver (dGN)
 
@@ -55,7 +58,7 @@ options.inner_method = ['cg', 'cg', 'direct']
 | Attribute | Default | Meaning |
 | --- | --- | --- |
 | `mlsvd_method` | `'seq'` | Sequentially truncated MLSVD. Use `'classic'` for dense mode-by-mode SVD. Sparse input uses the sparse path. |
-| `tol_mlsvd` | `1e-16` | Controls retained singular components. `-1` disables dense compression. |
+| `tol_mlsvd` | `1e-16` | Controls retained singular components. `0` disables energy-based truncation; `-1` disables dense compression. A two-element list specifies tolerances for order greater than 3 and order at most 3, respectively. |
 | `trunc_dims` | `0` | Automatic core dimensions, or a list of upper truncation dimensions per mode. |
 | `svd_n_components` | `None` | Override the number of singular components requested in each mode. |
 | `refine` | `False` | Optional second optimization in the original dense space. Disabled for sparse and CPD-TTD. |
