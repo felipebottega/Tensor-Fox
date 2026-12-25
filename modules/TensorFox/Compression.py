@@ -24,7 +24,6 @@ References
 
 # Python modules
 import sys
-import os
 import shutil
 import tempfile
 import time
