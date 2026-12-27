@@ -1010,6 +1010,9 @@ def mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=Non
         components.append(n_components)
         needs_sort.append(not (options.mlsvd_shortcut and n_components == dim and (type(options.trunc_dims) != list or options.trunc_dims[l] >= dim)))
 
+        if not options.mlsvd_shortcut and n_components == dim and (type(options.trunc_dims) != list or options.trunc_dims[l] >= dim) and options.display in (2, 3, 4):
+            print(f'    Mode {l+1} is eligible for the MLSVD shortcut. Set mlsvd_shortcut=True to skip its spectral decomposition.')
+
     # Determine whether sorted fiber reuse can accelerate sparse multilinear multiplication.
     free, reuse_mode = select_fiber_reuse(data, idxs, dims, ordering, components, needs_sort, options)
 
