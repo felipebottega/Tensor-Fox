@@ -259,17 +259,19 @@ def smart(S, dims, R):
 
     # Initialize the factors.
     init_factors = [zeros((dims[l], R)) for l in range(L)]
-
+    joined = []
     previous_count = 0
 
     for i in range(100):    
         # Try to reduce number of rank 1 terms.
-        count, joined = join_rank1(final_idx)
+        count, candidate = join_rank1(final_idx)
         
         # The counting process considers the previous matches and adds the new ones.
         # We discount the previous and only update if there is some new match.
         if count - previous_count <= 0:
             break
+
+        joined = candidate
 
         # There are 'count' rank 1 terms to be included.
         final_idx = final_idx + unravel_indexes(idx[:count - previous_count], S.shape)
