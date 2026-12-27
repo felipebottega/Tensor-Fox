@@ -968,8 +968,8 @@ def mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=Non
         Orthogonal compression matrices in logical mode order.
 
     sigmas : list of float 1-D arrays
-        Singular values for compressed modes. Uncompressed modes contain NaNs, since their singular values are not 
-        computed.
+        Singular values computed for each mode. Modes skipped by mlsvd_shortcut contain NaNs, since their singular
+        values are not computed.
     """
 
     if ordering is None:
@@ -1008,7 +1008,7 @@ def mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=Non
             raise ValueError('Out-of-core number of SVD components must be positive.')
         
         components.append(n_components)
-        needs_sort.append(not (n_components == dim and (type(options.trunc_dims) != list or options.trunc_dims[l] >= dim)))
+        needs_sort.append(not (options.mlsvd_shortcut and n_components == dim and (type(options.trunc_dims) != list or options.trunc_dims[l] >= dim)))
 
     # Determine whether sorted fiber reuse can accelerate sparse multilinear multiplication.
     free, reuse_mode = select_fiber_reuse(data, idxs, dims, ordering, components, needs_sort, options)

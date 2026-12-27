@@ -345,6 +345,16 @@ def cpd(T, R, options=None):
           may retain fewer components, depending on tol_mlsvd. More components can preserve more information, but
           increase computational cost and memory use.
 
+        - **mlsvd_shortcut** (bool)
+
+          Default is False. In the implicit-Gram sparse MLSVD algorithm (including the out-of-core path), the
+          spectral decomposition and subsequent truncation are performed for every mode, even when the initial
+          number of components equals the mode dimension. If True, modes for which this number equals the original
+          dimension and no smaller explicit truncation is requested use the identity matrix instead of computing
+          the singular vectors. This avoids fiber sorting and eigendecomposition for those modes, but may miss
+          further compression. Their singular values are returned as NaNs, and the resulting orthogonal Tucker
+          decomposition is not necessarily an MLSVD.
+
         - **out_of_core_tempdir** (str or None)
 
           Directory for external-sort temporary files; it must have ample free disk space.
