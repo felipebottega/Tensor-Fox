@@ -80,7 +80,8 @@ def mlsvd(T, Tsize, R, options):
         List with truncated matrices of the original U, or None when compression is disabled.
 
     sigmas : list of float 1-D arrays or None
-        List with truncated arrays of the original sigmas, or None when compression is disabled.
+        List with truncated arrays of the original sigmas, or None when compression is disabled. Modes skipped by
+        mlsvd_shortcut contain NaNs, since their singular values are not computed.
 
     rel_error : float or None
         Only available if display > 2 or display < -1. Equal to zero when compression is disabled.
@@ -786,6 +787,12 @@ def gram_lu_basis(Y):
     return Y
 
 
+def _gram_power_iterations(nnz, nrows, width):
+    # Use Python integers to avoid overflow for large sparse tensors.
+    cost = int(nnz)*int(width) + int(nrows)*int(width)**2
+    return 2 if cost < 10**10 else 1
+
+
 def randomized_gram_eigh(records, row_map, nactive, k, seed, active_rows=None, dim=None,
                          tol_mlsvd=None, L=None, output_limit=None, profile=False):
     """
@@ -842,8 +849,7 @@ def randomized_gram_eigh(records, row_map, nactive, k, seed, active_rows=None, d
     Q = rng.standard_normal((nactive, width))
 
     # Reduce the number of power iterations when Gram products and basis factorizations become computationally expensive.
-    cost = len(records)*width + nactive*width**2
-    n_iter = 2 if cost < 10**10 else 1
+    n_iter = _gram_power_iterations(len(records), nactive, width)
 
     # The external MLSVD contract is independent of where its sorted fibers
     # reside. Keep the bounded factor construction and QR/LU path even for RAM.
@@ -952,6 +958,68 @@ def can_use_in_memory_multilin_mult(UT, data, idxs, memory_fraction=0.5):
     return required <= memory_fraction * available
 
 
+def _mlsvd_shortcut_modes(dims, components, nnz, options):
+    """
+    Select identity bases using metadata only, before any fiber sorting. A mode l is eligible if its requested component 
+    count c_l equals its original dimension I_l and no explicit truncation reduces that dimension. The auto policy uses 
+    two independent criteria:
+
+        G_l = 4 * nnz * I_l * q_l
+
+        gamma_l = I_l / (prod_{j != l}(c_j))**(1/(L-1))
+
+    where G_l estimates the avoided FLOPs from implicit Gram products, assuming all rows are active, and q_l is the 
+    number of Gram products:
+
+        q_l = 4 if nnz * I_l + I_l**3 < 10**10 else 3
+
+    The shortcut is enabled for an eligible mode if either
+
+        G_l > 10**12 or gamma_l < 0.5.
+
+    The dimensional criterion is evaluated using the equivalent integer inequality
+
+        (2 * I_l)**(L-1) < prod_{j != l}(c_j)
+
+    to avoid integer overflow and floating-point rounding at the threshold. All requested component counts are 
+    considered before spectral or explicit output truncation.
+    """
+
+    L = len(dims)
+    policy = options.mlsvd_shortcut
+    trunc_dims = options.trunc_dims
+
+    # Convert NumPy integers before taking products and powers.
+    components = [int(c) for c in components]
+    total_components = mlinalg.multiply_dims(components)
+    shortcuts = []
+
+    for l, d in enumerate(dims):
+        dim = int(d)
+        eligible = (components[l] == dim and
+                    (type(trunc_dims) != list or trunc_dims[l] >= dim))
+        skip = False
+        if eligible:
+            if policy is True:
+                skip = True
+            elif policy == 'auto':
+                n_products = _gram_power_iterations(nnz, dim, dim) + 2
+                gram_flops = 4*int(nnz)*dim*n_products
+                # gamma < 0.5 iff (2*dim)**(L-1) < prod(other components). This equivalent integer test avoids overflow 
+                # and rounding at the strict threshold, without computing a geometric mean.
+                asymmetric = L > 1 and (2*dim)**(L-1) < total_components//dim
+                skip = gram_flops > 10**12 or asymmetric
+
+            if options.display in (2, 3, 4):
+                if not skip:
+                    print(f'    Mode {l+1} is eligible for the MLSVD shortcut. Set mlsvd_shortcut=True to skip its spectral decomposition.')
+                elif policy == 'auto':
+                    print(f'    MLSVD shortcut automatically enabled for mode {l+1}.')
+        shortcuts.append(skip)
+
+    return shortcuts
+
+
 def mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=None):
     """
     Compute a truncated MLSVD of a sparse tensor without explicit unfoldings.
@@ -1024,7 +1092,7 @@ def mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=Non
     if type(tol_mlsvd) == list:
         tol_mlsvd = tol_mlsvd[0 if L > 3 else 1]
 
-    components, needs_sort = [], []
+    components = []
     for l in range(L):
         dim = int(dims[l])
 
@@ -1043,10 +1111,8 @@ def mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=Non
             raise ValueError('Out-of-core number of SVD components must be positive.')
         
         components.append(n_components)
-        needs_sort.append(not (options.mlsvd_shortcut and n_components == dim and (type(options.trunc_dims) != list or options.trunc_dims[l] >= dim)))
-
-        if not options.mlsvd_shortcut and n_components == dim and (type(options.trunc_dims) != list or options.trunc_dims[l] >= dim) and options.display in (2, 3, 4):
-            print(f'    Mode {l+1} is eligible for the MLSVD shortcut. Set mlsvd_shortcut=True to skip its spectral decomposition.')
+    # Resolve the policy once, with all requested component counts available.
+    needs_sort = [not skip for skip in _mlsvd_shortcut_modes(dims, components, len(data), options)]
 
     # Determine whether sorted fiber reuse can accelerate sparse multilinear multiplication.
     free, reuse_mode = select_fiber_reuse(data, idxs, dims, ordering, components, needs_sort, options)
@@ -1199,14 +1265,14 @@ def select_fiber_reuse(data, idxs, dims, ordering, components, needs_sort, optio
         return free, None
     
     if not needs_sort[free]:
-        if options.display != 0 and options.display != 5:
+        if options.display > 1 and options.display != 5:
             print('    Sorted fiber reuse disabled: free mode uses the identity basis. Using standard sparse multilinear multiplication.')
         return free, None
     
     candidates = [j for j in range(L) if j != free and needs_sort[j]]
 
     if not candidates:
-        if options.display != 0 and options.display != 5:
+        if options.display > 1 and options.display != 5:
             print('    Sorted fiber reuse disabled: no eligible unfolding to retain. Using standard sparse multilinear multiplication.')
         return free, None
 
@@ -1219,7 +1285,7 @@ def select_fiber_reuse(data, idxs, dims, ordering, components, needs_sort, optio
     budget, block_size, _ = mlinalg.core_workspace(available, data, idxs, L, mlinalg.SPARSE_CORE_BLOCK_SIZE)
 
     if budget < 4096:
-        if options.display != 0 and options.display != 5:
+        if options.display > 1 and options.display != 5:
             print('    WARNING: Insufficient estimated RAM workspace for sorted fiber reuse.')
             print(f'        Available workspace: {budget:,} bytes | Required: 4,096 bytes')
             print('        Using standard sparse multilinear multiplication, which may be significantly slower.')
@@ -1231,11 +1297,11 @@ def select_fiber_reuse(data, idxs, dims, ordering, components, needs_sort, optio
     # A retained file must have enough entries per global slice to benefit from grouping.
     # If the original input already groups well, this also avoids an unnecessary sample of sorted data.
     if len(data) < 8*int(dims[free]) and not mlinalg.core_grouping_worthwhile(idxs, int(ordering[free]), block_size):
-        if options.display != 0 and options.display != 5:
+        if options.display > 1 and options.display != 5:
             print('    Sorted fiber reuse disabled: too few entries per estimated slice. Using standard sparse multilinear multiplication.')
         return free, None
     if not mlinalg.fragmented_core_slices(idxs, int(ordering[free]), dims[free], block_size, ranks, free_mode=free):
-        if options.display != 0 and options.display != 5:
+        if options.display > 1 and options.display != 5:
             print('    Sorted fiber reuse disabled: estimated fragmentation benefit is insufficient. Using standard sparse multilinear multiplication.')
         return free, None
     return free, candidate

@@ -61,9 +61,12 @@ options.inner_method = ['cg', 'cg', 'direct']
 | `tol_mlsvd` | `1e-16` | Controls retained singular components. `0` disables energy-based truncation; `-1` disables dense compression. A two-element list specifies tolerances for order greater than 3 and order at most 3, respectively. |
 | `trunc_dims` | `0` | Automatic core dimensions, or a list of upper truncation dimensions per mode. |
 | `svd_n_components` | `None` | Override the number of singular components requested in each mode. |
+| `mlsvd_shortcut` | `'auto'` | Select identity matrices for eligible modes in the implicit-Gram sparse MLSVD. `True` enables the shortcut for all eligible modes; `False` disables it. |
 | `refine` | `False` | Optional second optimization in the original dense space. Disabled for sparse and CPD-TTD. |
 
 See [Tensor compression](compression.md) for the interaction between singular-component limits and truncation. Setting a tiny `tol_mlsvd` alone cannot recover components that were never computed. Sparse compression is mandatory, even if `tol_mlsvd=-1` is requested.
+
+The shortcut applies only to the implicit-Gram sparse MLSVD (including the out-of-core path and the in-memory fallback). It may skip fiber sorting and spectral decomposition, but may also miss further compression. See [The MLSVD shortcut](out_of_core.md#the-mlsvd-shortcut) for the eligibility conditions, automatic criteria and implications for the singular values.
 
 ## CPD-TTD parameters
 

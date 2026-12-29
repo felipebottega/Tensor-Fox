@@ -345,15 +345,30 @@ def cpd(T, R, options=None):
           may retain fewer components, depending on tol_mlsvd. More components can preserve more information, but
           increase computational cost and memory use.
 
-        - **mlsvd_shortcut** (bool)
+        - **mlsvd_shortcut** (bool or 'auto')
 
-          Default is False. In the implicit-Gram sparse MLSVD algorithm (including the out-of-core path), the
-          spectral decomposition and subsequent truncation are performed for every mode, even when the initial
-          number of components equals the mode dimension. If True, modes for which this number equals the original
-          dimension and no smaller explicit truncation is requested use the identity matrix instead of computing
-          the singular vectors. This avoids fiber sorting and eigendecomposition for those modes, but may miss
-          further compression. Their singular values are returned as NaNs, and the resulting orthogonal Tucker
-          decomposition is not necessarily an MLSVD.
+          Default is 'auto'. This option applies only to the implicit-Gram sparse MLSVD algorithm, including the
+          out-of-core path and the in-memory fallback to implicit Gram matrices. A mode is eligible for the shortcut
+          when its initial number of singular components equals its original dimension and no smaller explicit
+          truncation is requested through trunc_dims.
+
+          - ``False``: always compute the spectral decomposition and apply the usual truncation criterion.
+
+          - ``True``: use the identity matrix instead of computing the singular vectors of every eligible mode.
+
+          - ``'auto'``: use the shortcut for an eligible mode l if either the estimated cost of its implicit Gram
+            products exceeds 10**12 FLOPs or its dimension is less than half the geometric mean of the initial
+            component counts of all other modes. The component counts are determined by svd_n_components or the
+            default rank heuristic, including any memory-based reduction, before spectral truncation. The Gram
+            cost is estimated as 4*nnz*dims[l]*n_products, assuming all rows are active, where n_products is 4 if
+            nnz*dims[l] + dims[l]**3 < 10**10, and 3 otherwise. The decision uses only tensor dimensions, nnz and
+            component counts, without scanning the tensor or estimating its numerical ranks.
+
+          Skipping a mode avoids fiber sorting and eigendecomposition and may also accelerate sparse multilinear
+          multiplication, but can miss further compression. The automatic criterion is heuristic and does not
+          guarantee a speedup. Singular values of skipped modes are returned as NaNs, and the resulting orthogonal
+          Tucker decomposition is not necessarily an MLSVD. Set False when the singular values and the usual
+          spectral truncation are required for every mode.
 
         - **out_of_core_tempdir** (str or None)
 
@@ -1296,7 +1311,8 @@ def find_mlsvd(T, options=None, plot=True, trials=3, step=1, tol=1e-14, Rmax=Non
         The unitary arrays of the decomposition associated to S.
 
     sigmas : list of float 1-D arrays
-        List with arrays of the sigmas associated to S.
+        List with arrays of the sigmas associated to S. Modes skipped by mlsvd_shortcut contain NaNs. Set
+        mlsvd_shortcut=False in options if the singular values and spectral truncation are required for every mode.
     """
 
     # Verify if T is sparse, in which case it will be given as a list with the data.

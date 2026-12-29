@@ -76,6 +76,54 @@ The tensor dimensions, order, number of nonzero entries and overall density are 
 
 Therefore, available RAM should not be the only consideration when choosing between in-memory and out-of-core computation.
 
+## The MLSVD shortcut
+
+The option `mlsvd_shortcut` defaults to `'auto'`. It applies only to the implicit-Gram sparse MLSVD, including the out-of-core path and the fallback from conventional in-memory sparse compression. It does not change dense or conventional in-memory sparse MLSVD.
+
+Let $c_\ell$ be the initial number of singular components requested in mode $\ell$, after the dimension limit and any memory-based reduction, but before spectral or explicit output truncation. A mode is eligible when $c_\ell=I_\ell$ and `trunc_dims` does not request a smaller dimension.
+
+| Value | Behavior |
+| --- | --- |
+| `'auto'` (default) | Select eligible modes independently using the criteria below. |
+| `True` | Use the shortcut for every eligible mode. |
+| `False` | Disable the shortcut and perform the usual spectral decomposition and truncation. |
+
+For an eligible mode, let $N$ denote the number of nonzero entries. The estimated arithmetic cost of the implicit Gram products that would be avoided is
+
+$$
+G_\ell=4NI_\ell q_\ell,
+\qquad
+q_\ell=\begin{cases}
+4 & NI_\ell+I_\ell^3<10^{10},\\
+3 & \text{otherwise}.
+\end{cases}
+$$
+
+This estimate assumes all rows are active and counts approximately $4NI_\ell$ FLOPs per product. The dimensional criterion compares the mode dimension with the geometric mean of the other initial component counts:
+
+$$
+\gamma_\ell=\frac{I_\ell}{\left(\prod_{j\ne\ell}c_j\right)^{1/(L-1)}}.
+$$
+
+With `'auto'`, the shortcut is enabled for an eligible mode if
+
+$$
+G_\ell>10^{12}\quad\text{or}\quad\gamma_\ell<0.5.
+$$
+
+The decision is made before fiber sorting using only metadata and initial component counts, without scanning the tensor or estimating numerical ranks. The dimensional comparison is evaluated with the equivalent integer inequality $(2I_\ell)^{L-1}<\prod_{j\ne\ell}c_j$.
+
+For a skipped mode, the MLSVD factor matrix is replaced by the identity, fiber sorting and spectral truncation are skipped, and the corresponding singular values are returned as `NaN`. This preserves the entire original mode space, and can also accelerate sparse multilinear multiplication. However, it may miss opportunities to reduce the core dimensions and increase subsequent CPD costs. The result is an orthogonal Tucker decomposition, not necessarily a genuine MLSVD. The automatic criteria are heuristic and do not guarantee a speedup.
+
+```python
+options = tfx.make_options()
+options.mlsvd_shortcut = 'auto'  # Default
+# options.mlsvd_shortcut = True   # Skip every eligible mode
+# options.mlsvd_shortcut = False  # Compute the spectrum of every mode
+```
+
+Use `False` when singular values or the usual spectral truncation are required for every mode, including when using `find_mlsvd` to investigate spectral compression. For a reproducible benchmark, record the selected policy explicitly.
+
 ## Memory, disk and performance planning
 
 For a rank-$R$ CPD and retained mode dimensions $\widetilde R_\ell$, two essential in-memory storage costs in double precision are approximately

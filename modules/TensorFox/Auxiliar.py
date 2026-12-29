@@ -488,7 +488,7 @@ def make_options(options=None):
             self.profile = False
             self.epochs = 1
             self.svd_n_components = None
-            self.mlsvd_shortcut = False
+            self.mlsvd_shortcut = 'auto'
             self.out_of_core_tempdir = os.getcwd()
             self.conditioning = []
             self.num_threads = None
@@ -566,7 +566,13 @@ def make_options(options=None):
     if 'svd_n_components' in dir(options):
         temp_options.svd_n_components = options.svd_n_components
     if 'mlsvd_shortcut' in dir(options):
-        temp_options.mlsvd_shortcut = options.mlsvd_shortcut
+        shortcut = options.mlsvd_shortcut
+        if isinstance(shortcut, (bool, np.bool_)):
+            temp_options.mlsvd_shortcut = bool(shortcut)
+        elif isinstance(shortcut, str) and shortcut == 'auto':
+            temp_options.mlsvd_shortcut = 'auto'
+        else:
+            raise ValueError("mlsvd_shortcut must be True, False or 'auto'.")
     if 'conditioning' in dir(options):
         temp_options.conditioning = options.conditioning
     if 'out_of_core_tempdir' in dir(options):

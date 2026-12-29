@@ -53,6 +53,8 @@ S, U, sigmas, e = tfx.mlsvd(T, np.linalg.norm(T), 2, options)
 
 For dense input, `tol_mlsvd=-1` bypasses compression altogether. This is useful when the tensor already fits in RAM and you need to isolate the effect of the CPD solver. For sparse input, the library instead performs sparse compression with `tol_mlsvd=1e-16`. Setting `tol_mlsvd=0` disables energy-based truncation but does not remove the initial component limit or explicit truncation.
 
+For the implicit-Gram sparse MLSVD, `mlsvd_shortcut='auto'` (default) can retain an entire eligible mode using an identity matrix instead of computing its singular vectors. This can reduce compression time, but may leave a larger core and returns `NaN` singular values for skipped modes. Use `mlsvd_shortcut=False` when spectral information and the usual truncation are required in every mode. See [The MLSVD shortcut](out_of_core.md#the-mlsvd-shortcut) for the automatic criteria.
+
 ## Why solving on the core works
 
 Let $\widetilde{\mathbf{U}}^{(\ell)}$ be the retained MLSVD factor matrices, whose columns form orthonormal retained subspaces. Using the notation of Sections 2.1 and 4.1.1 of the thesis, define the truncated core
