@@ -1409,6 +1409,7 @@ def _core_early_contract(U, coords, vals, a, b, dims, ranks, alo, ahi, blo, bhi,
                 core_scatter_rows(D,v,inv,B)
         A = _core_product_rows(U,ca[lo:hi],a,ranks,alo,ahi,pa,matrices)
         C += A.T @ D
+
     return C.T if flip else C
 
 
@@ -1416,6 +1417,7 @@ def _core_sample_rows(coords, cap):
     n=len(coords)
     if n<=cap:
         return coords
+    
     # Three contiguous pieces retain local repetition; take a bounded sample.
     w=max(1,cap//3)
     return np.concatenate((coords[:w],coords[(n-w)//2:(n-w)//2+w],coords[-w:]),axis=0)
@@ -1424,7 +1426,9 @@ def _core_sample_rows(coords, cap):
 def _core_occupancy(coords, modes, dims, target):
     if not modes:
         return 1.
+    
     n=len(coords)
+
     if n==0:
         return 0.
     if len(modes)==1:
@@ -1433,70 +1437,96 @@ def _core_occupancy(coords, modes, dims, target):
     else:
         c,_=core_unique_coordinates(coords,modes,dims); u=len(c)
         c,_=core_unique_coordinates(coords[:max(1,n//2)],modes,dims); half=len(c)
+
     # Local scaling of occupancy, bounded by the actual dimensions and count.
     if target==n:
         return float(u)
     exponent=min(1.,max(0.,np.log2(max(1.,u/max(1,half)))))
+
     if target<n:
         # Avoid extrapolation to a smaller sample where exact occupancy is cheap.
         k=max(1,int(target))
         if len(modes)==1:return float(len(np.unique(coords[:k,modes[0]])))
         c,_=core_unique_coordinates(coords[:k],modes,dims);return float(len(c))
+    
     return min(float(target),float(multiply_dims([dims[j] for j in modes])),max(float(u),u*(target/n)**exponent))
 
 
 def _core_tiles(pa,pb,dense_budget,L,window):
-    units=max(1,dense_budget//8); limit=max(1,units//16)
-    if pa*pb<=limit: wa,wb=pa,pb
+    units=max(1,dense_budget//8)
+    limit=max(1,units//16)
+
+    if pa*pb<=limit: 
+        wa,wb=pa,pb
     else:
         wb=min(pb,max(1,limit//min(pa,max(1,int(limit**.5)))))
         wa=min(pa,max(1,limit//wb))
+
     e=max(1,min(window,(units//4)//(4*(wa+wb)+4*L+16)))
+
     return wa,wb,e,((pa+wa-1)//wa)*((pb+wb-1)//wb)
 
 
 def _core_local_cost(n,ua,ub,wa,wb,na,nb):
     # Mirrors the two scatter orientations available to core_contract, plus GEMM.
     cost=n*(wa*wb+wa*max(1,na)+wb*max(1,nb))
+
     if ua<=.7*n:
         cost=min(cost,ua*wa*(wb+max(1,na))+n*wb*max(1,nb))
     if ub<=.7*n:
         cost=min(cost,ub*wb*(wa+max(1,nb))+n*wa*max(1,na))
+
     return cost
 
 
 def _core_early_cost(n,ua,ub,wa,wb,na,nb):
-    return min(ua*wa*(wb+max(1,na))+n*wb*max(1,nb),
-               ub*wb*(wa+max(1,nb))+n*wa*max(1,na))
+    return min(ua*wa*(wb+max(1,na))+n*wb*max(1,nb), ub*wb*(wa+max(1,nb))+n*wa*max(1,na))
 
 
 def _core_prefer_early(coords,a,b,dims,wa,wb,entry_window,target=None):
     n=len(coords) if target is None else int(target)
-    if n<=entry_window or n<32:return False
-    # Cheap upper bound on the benefit: if even removing all but one GEMM
-    # cannot pay the grouping overhead, do not compute compound occupancies.
+
+    if n<=entry_window or n<32:
+        return False
+    
+    # Cheap upper bound on the benefit: if even removing all but one GEMM cannot pay the grouping overhead, do not 
+    # compute compound occupancies.
     chunks=(n+entry_window-1)//entry_window
     sort_cost=_CORE_PLAN_SORT_COST*n*(1+len(dims)+np.log2(max(2,n)))
+
     # Even the optimistic maximum saving in a dense contraction is bounded.
-    if n*wa*wb + chunks*wa*wb < sort_cost:return False
+    if n*wa*wb + chunks*wa*wb < sort_cost:
+        return False
+    
     x=_core_sample_rows(coords,min(8192,entry_window))
-    if len(x)<16:return False
+
+    if len(x)<16:
+        return False
+    
     ua=_core_occupancy(x,a,dims,entry_window);ub=_core_occupancy(x,b,dims,entry_window)
     ga=_core_occupancy(x,a,dims,n);gb=_core_occupancy(x,b,dims,n)
-    # Predict repeated dense row products, output writes and setup; grouping
-    # must pay its additional sorting/index-building cost by a clear margin.
+
+    # Predict repeated dense row products, output writes and setup; grouping  must pay its additional 
+    # sorting/index-building cost by a clear margin.
     before=chunks*(_core_local_cost(entry_window,ua,ub,wa,wb,len(a),len(b))+wa*wb+_CORE_PLAN_CALL_COST)
     after=_core_early_cost(n,ga,gb,wa,wb,len(a),len(b))+wa*wb+_CORE_PLAN_CALL_COST+sort_cost
+
     return min(ga,gb)<=.85*n and after*_CORE_PLAN_MARGIN < before
 
 
 def _core_choose_free_mode(idxs, order, ranks, window, sorted_free=None, dims=None, dense_budget=None,
                      sorted_records=None, sorted_mode=None):
-    if len(ranks)<2 or len(idxs)==0:return None,False
-    n=len(idxs); L=len(ranks); width=min(n,window,16384); target=min(n,window)
+    if len(ranks)<2 or len(idxs)==0:
+        return None,False
+    
+    n=len(idxs)
+    L=len(ranks)
+    width=min(n,window,16384)
+    target=min(n,window)
     dims=list(dims)
-    # Sample the stream that the actual contraction will consume. For retained
-    # records, reconstruct the logical coordinates exactly as the core does.
+
+    # Sample the stream that the actual contraction will consume. For retained records, reconstruct the logical 
+    # coordinates exactly as the core does.
     pieces=[]
     with ExitStack() as stack:
         source=crt.fiber_source(sorted_records,stack) if sorted_records is not None else crt.sparse_norm_source(idxs,stack)
@@ -1507,40 +1537,61 @@ def _core_choose_free_mode(idxs, order, ranks, window, sorted_free=None, dims=No
                     x=np.empty((len(rec),L),dtype=rec.dtype['row']);x[:,sorted_mode]=rec['row'];x[:,other]=rec['key'];pieces.append(x)
             else:
                 with crt.sparse_norm_block(idxs,source,lo,lo+width) as x:pieces.append(x[:,order].copy())
+
     # Evaluate direct contraction including the reuse already exploited by v41.
-    a,b,pa,pb=core_partition(range(L),ranks);wa,wb,e,nt=_core_tiles(pa,pb,dense_budget,L,window)
-    e=min(e,target); chunks=(target+e-1)//e
+    a,b,pa,pb=core_partition(range(L),ranks)
+    wa,wb,e,nt=_core_tiles(pa,pb,dense_budget,L,window)
+    e=min(e,target)
+    chunks=(target+e-1)//e
     direct=[]
+
     for x in pieces:
         ua=_core_occupancy(x,a,dims,e);ub=_core_occupancy(x,b,dims,e)
         direct.append(nt*chunks*(_core_local_cost(e,ua,ub,wa,wb,len(a),len(b))+wa*wb+_CORE_PLAN_CALL_COST))
+
     direct=float(np.mean(direct)); scores={None:direct}
-    for j,rf in enumerate(ranks):
-        if rf<=1:continue
+
+    for j, rf in enumerate(ranks):
+        if rf<=1:
+            continue
+        
         a,b,pa,pb=core_partition([k for k in range(L) if k!=j],ranks)
         wa,wb,e,nt=_core_tiles(pa,pb,dense_budget,L,window)
         vals=[]
+
         for x in pieces:
             groups=_core_occupancy(x,[j],dims,target)
-            if groups<=0:continue
+
+            if groups<=0:
+                continue
+            
             # Each group costs setup, plane accumulation, and weighted update.
             # Treat within-group products conservatively as dense (no assumed reuse).
             per=max(1.,target/groups); calls=groups*max(1.,per/e)
             work=target*(wa*wb+wa*max(1,len(a))+wb*max(1,len(b)))
             work+=groups*wa*wb*rf + calls*(_CORE_PLAN_CALL_COST+wa*wb)
             work*=nt
-            if j!=sorted_free:work+=_CORE_PLAN_SORT_COST*target*(1+L+np.log2(max(2,target)))
+
+            if j!=sorted_free:
+                work+=_CORE_PLAN_SORT_COST*target*(1+L+np.log2(max(2,target)))
             vals.append(work)
-        if vals:scores[j]=float(np.mean(vals))
-    # Retain existing ordering when comparable; switching incurs another sort.
+
+        if vals:
+            scores[j]=float(np.mean(vals))
+
+    # Retain existing ordering when comparable, switching incurs another sort.
     best=min(scores,key=scores.get)
-    if sorted_free in scores and scores[sorted_free]<=_CORE_PLAN_MARGIN*scores[best]:best=sorted_free
-    if best is not None and scores[None]<=_CORE_PLAN_MARGIN*scores[best]:best=None
+    if sorted_free in scores and scores[sorted_free]<=_CORE_PLAN_MARGIN*scores[best]:
+        best=sorted_free
+    if best is not None and scores[None]<=_CORE_PLAN_MARGIN*scores[best]:
+        best=None
+
     wide=False
     if best is None:
         a,b,pa,pb=core_partition(range(L),ranks)
         wa,wb,e,nt=_core_tiles(pa,pb,dense_budget,L,window)
         wide=sum(_core_prefer_early(x,a,b,dims,wa,wb,e,target) for x in pieces) > len(pieces)//2
+        
     return best,wide
 
 
@@ -1635,8 +1686,17 @@ def sparse_multilin_mult_out_of_core(UT, data, idxs, ordering, block_size=SPARSE
         grouped = free is not None
         free_modes = [free] if grouped else []
         identity = False
+
     a, b, pa, pb = core_partition([j for j in range(L) if j not in free_modes], ranks)
     rf = multiply_dims([ranks[j] for j in free_modes])
+
+    # Verify whether the final core permutation requires an additional dense copy.
+    axes = a+b+free_modes
+    effective_axes = [j for j in axes if ranks[j] > 1]
+    requires_copy = effective_axes != sorted(effective_axes) and effective_axes != sorted(effective_axes, reverse=True)
+
+    if requires_copy and 2*core_bytes > 0.9*psutil.virtual_memory().available:
+        raise MemoryError('Insufficient memory to allocate the dense MLSVD core and reorder its modes.')
 
     # Reserve room for the contraction matrix, group accumulator and batched update.
     # Rank tiles are chosen independently of the input size, then the entry window is bounded below.
@@ -1786,7 +1846,6 @@ def sparse_multilin_mult_out_of_core(UT, data, idxs, ordering, block_size=SPARSE
                 print(f'    [profile] Sparse core adaptive kernel choices: '
                       f'{dict(matrices.choices)}')
 
-    axes = a+b+free_modes
     S = S.reshape([ranks[j] for j in axes]).transpose(np.argsort(axes))
 
     if not (S.flags.c_contiguous or S.flags.f_contiguous):

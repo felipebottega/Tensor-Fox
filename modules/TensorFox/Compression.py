@@ -860,6 +860,7 @@ def randomized_gram_eigh(records, row_map, nactive, k, seed, active_rows=None, d
     for i in range(n_iter):
         Y = gram(Q, i+1)
         del Q
+
         if external:
             Y = np.asfortranarray(Y)
             Q = gram_lu_basis(Y)
@@ -872,16 +873,19 @@ def randomized_gram_eigh(records, row_map, nactive, k, seed, active_rows=None, d
     Y = gram(Q, n_iter+1)
     del Q
     Y = np.asfortranarray(Y)
+
     if external:
         Q = qr_basis(Y, block_size=1000000)
         del Y
     else:
         Q, R_qr = qr(Y, mode='economic', overwrite_a=True)
         del Y, R_qr
+
     Q = np.ascontiguousarray(Q)
     GQ = gram(Q, n_iter+2)
     B = Q.T @ GQ
     del GQ
+
     if external:
         # Symmetrize in place, using a vector rather than a second square matrix.
         for j in range(len(B)):
@@ -895,6 +899,7 @@ def randomized_gram_eigh(records, row_map, nactive, k, seed, active_rows=None, d
     del B
     indices = np.argsort(eigenvalues)[::-1][:k]
     eigenvalues = eigenvalues[indices]
+
     if not external:
         return eigenvalues, Q @ V[:, indices]
 
@@ -905,9 +910,11 @@ def randomized_gram_eigh(records, row_map, nactive, k, seed, active_rows=None, d
         _, _, _, retained = clean_compression(np.empty((0, k)), sigma, np.empty((k, 0)), tol_mlsvd, L)
         eigenvalues = eigenvalues[:retained].copy()
         indices = indices[:retained]
+
     if output_limit is not None:
         indices = indices[:output_limit]
     V = V[:, indices]
+
     if active_rows is None or dim == nactive:
         return eigenvalues, Q @ V
 
@@ -916,10 +923,33 @@ def randomized_gram_eigh(records, row_map, nactive, k, seed, active_rows=None, d
     aux.check_memory(8*int(dim)*len(indices), 'Compression matrix')
     vectors = np.zeros((dim, len(indices)), dtype=np.float64)
     block_size = max(1, (8*1024**2)//max(8, 8*len(indices)))
+
     for start in range(0, nactive, block_size):
         stop = min(start+block_size, nactive)
         vectors[active_rows[start:stop], :] = Q[start:stop, :] @ V
+
     return eigenvalues, vectors
+
+
+def can_use_in_memory_multilin_mult(UT, data, idxs, memory_fraction=0.5):
+    """
+    Estimate whether in-memory sparse multilinear multiplication is feasible.
+    """
+
+    L = len(UT)
+    N = len(data)
+    b = idxs.dtype.itemsize
+    ranks = [u.shape[0] for u in UT]
+
+    input_bytes = data.nbytes + idxs.nbytes
+    core_bytes = 8 * mlinalg.multiply_dims(ranks)
+    intermediate_bytes = 8 * N * ranks[-1]
+    auxiliary_bytes = N * (4*b*L + 16)
+
+    required = input_bytes + core_bytes + intermediate_bytes + auxiliary_bytes
+    available = psutil.virtual_memory().available
+
+    return required <= memory_fraction * available
 
 
 def mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=None):
@@ -930,8 +960,13 @@ def mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=Non
     while memory-mapped tensors use the out-of-core implementation. Fibers are sorted in RAM for ordinary arrays and
     in bounded runs for memory-mapped arrays. The final sorted fibers stay in RAM when the uncompressed size fits
     the memory policy, or in indexed Zstandard frames on disk. The compressed core and factor matrices remain in RAM.
+    
     Disk exhaustion is reported during compressed writes, since the actual compression ratio cannot be known in
     advance. Temporary files are cleaned on exit, including on errors.
+    
+    In-memory tensors use the grouped sparse multilinear multiplication to compute the core. Memory-mapped tensors use 
+    the same routine when the estimated memory requirement is sufficiently low, and otherwise use the out-of-core 
+    implementation.
 
     Parameters
     ----------
@@ -1091,7 +1126,9 @@ def mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=Non
                 print(f"    [profile] MLSVD implicit Gram compression mode {l+1}: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
 
         UT = [u.T for u in U]
-        if out_of_core:
+        use_in_memory = can_use_in_memory_multilin_mult(UT, data, idxs) if out_of_core else True
+
+        if out_of_core and not use_in_memory:
             aux.release_cache(data, idxs)
 
             if options.display != 0 and options.display != 5:
@@ -1114,18 +1151,27 @@ def mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=Non
                 print(f"    [profile] MLSVD sparse multilinear multiplication (out-of-core): {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
             aux.release_cache(data, idxs)
         else:
-            # In-memory tensors use grouped contractions without copying already ordered coordinates.
+            if retained_records is not None:
+                retained_records = None
+                retained.cleanup()
+
+            if out_of_core and options.display != 0 and options.display != 5:
+                print('    Switching to in-memory sparse multilinear multiplication: estimated memory requirement is sufficiently low.')
+
             if options.display != 0:
                 print('    Computing sparse multilinear multiplication (in-memory)')
             if profile:
                 start = time.time()
+
             if not np.array_equal(ordering, np.arange(L)):
                 idxs = idxs[:, ordering]
+
             S = mlinalg.sparse_multilin_mult(UT, data, idxs, dims, profile=profile)
+
             if profile:
                 end = time.time()
                 print(f"    [profile] MLSVD sparse multilinear multiplication (in-memory): {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")
-
+            
     return S, U, sigmas
 
 

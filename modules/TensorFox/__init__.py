@@ -1,6 +1,6 @@
 # __init__.py
-__version__ = '2.6.3'
+__version__ = '2.7.0'
 def version():
-    return (2, 6, 3)
+    return (2, 7, 0)
 
 from .TensorFox import *
