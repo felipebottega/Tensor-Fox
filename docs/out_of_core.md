@@ -50,6 +50,32 @@ with TemporaryDirectory() as directory:
 
 Passing the file paths lets Tensor Fox open and close the mappings that it owns. Alternatively, open the values and indices using `np.load(path, mmap_mode='r')` and pass those arrays directly. The caller is responsible for their lifetime. Reusing the mappings is useful for repeated decompositions of the same data. Memory mapping avoids reading the whole file at once, but accessed pages may be cached by the operating system.
 
+## When out-of-core computation is faster
+
+The out-of-core MLSVD can outperform the in-memory MLSVD even when the sparse tensor fits entirely in RAM. This is a consequence of the different algorithms used to compute the truncated subspaces of the unfoldings.
+
+The in-memory implementation explicitly constructs the Gram matrix $\mathbf{G}_\ell=\mathbf{T}_\ell\mathbf{T}_\ell^\top$. Let $f_{\ell j}$ denote the number of nonzero entries in column $j$ of the unfolding $\mathbf{T}_\ell$. The arithmetic cost of constructing the Gram matrix is
+
+$$
+\mathcal{O}\left(\sum_j f_{\ell j}^2\right).
+$$
+
+The out-of-core implementation avoids constructing the Gram matrix explicitly. Instead, it computes products of the form
+
+$$
+\mathbf{G}_\ell\mathbf{X}
+=
+\mathbf{T}_\ell(\mathbf{T}_\ell^\top\mathbf{X}).
+$$
+
+If $\mathbf{X}$ has $p$ columns and the tensor has $N$ nonzero entries, the arithmetic cost of each implicit Gram matrix product is $\mathcal{O}(Np)$.
+
+Consequently, tensors with long, densely populated fibers can be particularly expensive to compress using the in-memory implementation, even when the resulting Gram matrices fit comfortably in RAM. In such cases, the out-of-core implementation may be substantially faster despite the additional costs of fiber sorting and disk access.
+
+The tensor dimensions, order, number of nonzero entries and overall density are not sufficient to reliably predict this behavior, since the distribution of nonzero entries among fibers plays a fundamental role.
+
+Therefore, available RAM should not be the only consideration when choosing between in-memory and out-of-core computation.
+
 ## Memory, disk and performance planning
 
 For a rank-$R$ CPD and retained mode dimensions $\widetilde R_\ell$, two essential in-memory storage costs in double precision are approximately
