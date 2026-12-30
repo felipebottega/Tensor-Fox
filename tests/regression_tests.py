@@ -131,7 +131,7 @@ class NumericalTests(unittest.TestCase):
         T = np.zeros((3, 3, 3)); T[np.arange(3), np.arange(3), np.arange(3)] = [5, 3, 1]
         idxs = np.argwhere(T != 0).astype(np.int32); data = T[tuple(idxs.T)]
         with mapped(data) as d, mapped(idxs) as i, tempfile.TemporaryDirectory() as root:
-            opt = options(svd_n_components=3, out_of_core_tempdir=root)
+            opt = options(svd_n_components=3, out_of_core_tempdir=root, mlsvd_shortcut=True)
             S, U, sigmas, _ = cmpr.mlsvd([d, i, T.shape], np.linalg.norm(T), 2, opt)
             np.testing.assert_array_equal(S, T)
             for a, s in zip(U, sigmas):
