@@ -402,10 +402,19 @@ def compute_svd(Tl, U, sigmas, dims, R, mlsvd_method, tol_mlsvd, L, l, svd_n_com
 
 def clean_compression(U, sigma, Vt, tol_mlsvd, L):
     """
-    This function try different threshold values to truncate the mlsvd. The conditions to accept a truncation are
-    defined by the parameter level. Higher level means harder constraints, which translates to bigger tensors after the
-    truncation.
+    This function truncates the MLSVD in two stages.
 
+    First, an energy-based truncation is performed by requiring that the relative discarded spectral energy in each mode
+    be smaller than tol_mlsvd / L.
+
+    Second, singular values that are simultaneously smaller than 1.49e-8 times the largest singular value and smaller 
+    than 1e-5 in absolute magnitude are discarded. These values are considered strong candidates for numerical zeros,
+    particularly when the singular values are obtained from the decomposition of a Gram matrix.
+
+    The second criterion is intended to prevent numerical noise from artificially increasing the dimensions of the 
+    compressed tensor. However, it does not guarantee that the discarded singular values are exactly zero, and their
+    removal may introduce an additional compression error beyond the tolerance established by the first criterion.
+    
     Parameters
     ----------
     U, sigma, Vt : float arrays
@@ -440,6 +449,18 @@ def clean_compression(U, sigma, Vt, tol_mlsvd, L):
             U = U[:, :i]
             Vt = Vt[:i, :]
             break
+    
+    # CLEAN SMALLEST SINGULAR VALUES CANDIDATES FOR BEING ZERO.
+    if tol_mlsvd > 0:
+        sigma_len = len(sigma)
+        delta1 = 1.49 * 10**(-8)    # sqrt(eps_machine)
+        delta2 = 10**(-5)
+        for i in range(1, sigma_len):
+            if sigma[i] < delta1 * sigma[0] and sigma[i] < delta2:
+                sigma = sigma[:i]
+                U = U[:, :i]
+                Vt = Vt[:i, :]
+                break    
             
     # Size of truncation.
     dim = sigma.size
