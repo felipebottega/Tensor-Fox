@@ -96,6 +96,9 @@ def consistency(R, dims, options):
                     msg = 'Symmetric tensors must have equal dimensions.'
                     sys.exit(msg)
 
+    if options.nonnegative and options.tol_mlsvd != -1:
+        print('-> MLSVD compression may introduce negative entries in the reconstructed CPD factors, even when nonnegative=True.', file=sys.stderr, flush=True)
+
     if options.method != 'dGN' and options.method != 'als' and options.method != 'ttcpd':
         msg = "Wrong method name. Must be 'dGN', 'als' or 'ttcpd'."
         sys.exit(msg)
@@ -483,6 +486,7 @@ def make_options(options=None):
             self.init_damp = 1
             self.refine = False
             self.symm = False
+            self.nonnegative = False
             self.factors_norm = 0
             self.trials = 30
             self.display = 0
@@ -554,6 +558,8 @@ def make_options(options=None):
         temp_options.refine = options.refine
     if 'symm' in dir(options):
         temp_options.symm = options.symm
+    if 'nonnegative' in dir(options):
+        temp_options.nonnegative = options.nonnegative
     if 'factors_norm' in dir(options):
         temp_options.factors_norm = options.factors_norm
     if 'trials' in dir(options):

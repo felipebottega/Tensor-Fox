@@ -67,6 +67,7 @@ def als(T, factors, R, options, is_bicpd=False):
     tol_improv = options.tol_improv
     tol_grad = options.tol_grad
     symm = options.symm
+    nonnegative = options.nonnegative
     display = options.display
     factors_norm = options.factors_norm
     profile = options.profile
@@ -139,7 +140,7 @@ def als(T, factors, R, options, is_bicpd=False):
         x = concatenate([factors[l].flatten('F') for l in range(L)])
                                      
         # Transform factors.
-        factors = cnv.transform(factors, symm, factors_norm)
+        factors = cnv.transform(factors, symm, nonnegative, factors_norm)
         # Some mode may be fixed when the bicpd is called.
         if L == 3:
             for l in range(L):

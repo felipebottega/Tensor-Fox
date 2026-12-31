@@ -52,6 +52,40 @@ class CompressionCoreTests(unittest.TestCase):
                         np.testing.assert_allclose(S,project(T,[a.T for a in U]),atol=2e-10)
                         np.testing.assert_allclose(np.linalg.norm(T-project(S,U))**2,np.linalg.norm(T)**2-np.linalg.norm(S)**2,atol=2e-9)
 
+    def test_mlsvd_optional_options(self):
+        T = np.zeros((4, 5, 6))
+        T[0, 0, 0], T[1, 1, 1] = 5., 3.
+        idxs = np.argwhere(T != 0).astype(np.int32)
+        data = T[tuple(idxs.T)]
+        Tsize = np.linalg.norm(T)
+
+        with threads(1), mapped(data) as d, mapped(idxs) as i:
+            cases = (
+                ('dense', T),
+                ('sparse', [data, idxs, T.shape]),
+                ('out_of_core', [d, i, T.shape]),
+            )
+            for name, tensor in cases:
+                reference, _, _, _ = tfx.mlsvd(tensor, 2, tfx.make_options(), Tsize=Tsize)
+                calls = (
+                    ('omitted', {}),
+                    ('explicit_none', {'options': None}),
+                    ('only_tsize', {'Tsize': Tsize}),
+                    ('none_and_tsize', {'options': None, 'Tsize': Tsize}),
+                )
+                for label, kwargs in calls:
+                    with self.subTest(tensor=name, call=label):
+                        S, U, sigmas, error = tfx.mlsvd(tensor, 2, **kwargs)
+                        self.assertEqual(S.shape, reference.shape)
+                        self.assertEqual(len(U), T.ndim)
+                        self.assertEqual(len(sigmas), T.ndim)
+                        self.assertIsNone(error)  # Default display=0.
+                        for n, r, a in zip(T.shape, S.shape, U):
+                            self.assertEqual(a.shape, (n, r))
+                            np.testing.assert_allclose(a.T @ a, np.eye(r), atol=1e-12)
+                        np.testing.assert_allclose(S, project(T, [a.T for a in U]), atol=1e-12)
+                        np.testing.assert_allclose(project(S, U), T, atol=1e-12)
+
     def test_implicit_gram_long_fibers_and_permutations(self):
         rng=np.random.default_rng(96)
         dims=(11,5,7)

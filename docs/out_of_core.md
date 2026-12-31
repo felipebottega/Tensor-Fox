@@ -178,7 +178,7 @@ options.display = 3
 S, U, sigmas, e = tfx.mlsvd(T, 5, options, Tsize=Tsize)
 ```
 
-The `Tsize` argument is optional. Calling `tfx.mlsvd(T, 5, options)` computes the Frobenius norm internally using a blockwise scan. Here we compute it once and pass it explicitly so that the subsequent full residual evaluation can reuse the same norm.
+Both `options` and `Tsize` are optional. Calling `tfx.mlsvd(T, 5)` uses the default options and computes the Frobenius norm internally using a blockwise scan. A previously computed norm can also be supplied without custom options by calling `tfx.mlsvd(T, 5, Tsize=Tsize)`. Here we set `display=3` to obtain the relative compression error and pass the norm explicitly so that the subsequent full residual evaluation can reuse it. With the default `display=0`, the returned relative compression error is `None`.
 
 When fitting the core separately, multiply each core CPD factor matrix $\mathbf{W}^{(\ell)}$ by its corresponding MLSVD factor matrix $\widetilde{\mathbf{U}}^{(\ell)}$:
 

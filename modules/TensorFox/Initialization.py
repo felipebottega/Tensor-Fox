@@ -64,6 +64,7 @@ def starting_point(T, Tsize, S, U, R, options, out_of_core=False):
     initialization = options.initialization
     c = options.factors_norm
     symm = options.symm
+    nonnegative = options.nonnegative
     display = options.display
     profile = options.profile
     dims = S.shape
@@ -100,7 +101,7 @@ def starting_point(T, Tsize, S, U, R, options, out_of_core=False):
         init_factors = cnv.equalize(init_factors, R)
 
         # Apply additional transformations if requested.
-        init_factors = cnv.transform(init_factors, symm, c)
+        init_factors = cnv.transform(init_factors, symm, nonnegative, c)
     if profile:
         end = time.time()
         print(f"    [profile] CPD initialization: {round(end - start, 7)} seconds | RAM: {aux.memory_usage():.3f} GiB")

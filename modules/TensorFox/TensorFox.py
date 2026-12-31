@@ -294,6 +294,10 @@ def cpd(T, R, options=None):
           The user should set symm to True if the objective tensor is symmetric, otherwise symm is False. Default is
           False.
 
+        - **nonnegative** (bool)
+
+          The user should set to True if the factor matrices entries must be nonnegative, otherwise nonnegative is False. 
+
         - **factors_norm** (float)
 
           This parameter is used to fix the norm of the factor matrices of the CPD. Suppose T is a third tensor and
@@ -525,9 +529,9 @@ def cpd(T, R, options=None):
 
     # Compute compressed version of T with the MLSVD. We have that T = (U_1,...,U_L)*S.
     if display > 2 or display < -1:
-        S, U, sigmas, best_error = mlsvd(T, R, options, Tsize=Tsize)
+        S, U, sigmas, best_error = mlsvd(T, R, options=options, Tsize=Tsize)
     else: 
-        S, U, sigmas, _ = mlsvd(T, R, options, Tsize=Tsize)
+        S, U, sigmas, _ = mlsvd(T, R, options=options, Tsize=Tsize)
 
     if display != 0:
         if multiply_dims(array(S.shape) == array(dims)):
@@ -787,9 +791,9 @@ def tricpd(T, R, options):
     
     # Compute compressed version of T with the MLSVD. We have that T = (U_1, ..., U_L)*S.
     if display > 2 or display < -1:
-        S, U, sigmas, best_error = mlsvd(T, R, options, Tsize=Tsize)
+        S, U, sigmas, best_error = mlsvd(T, R, options=options, Tsize=Tsize)
     else:
-        S, U, sigmas, _ = mlsvd(T, R, options, Tsize=Tsize)
+        S, U, sigmas, _ = mlsvd(T, R, options=options, Tsize=Tsize)
     dims_cmpr = S.shape
 
     # When the tensor is symmetric we want S to have equal dimensions. 
@@ -973,9 +977,9 @@ def bicpd(T, R, fixed_factor, options):
 
     # Compute compressed version of T with the MLSVD. We have that T = (U1, U2, U3)*S.
     if display > 2 or display < -1:
-        S, U, sigmas, best_error = mlsvd(T, R, options, Tsize=Tsize)
+        S, U, sigmas, best_error = mlsvd(T, R, options=options, Tsize=Tsize)
     else:
-        S, U, sigmas, _ = mlsvd(T, R, options, Tsize=Tsize)
+        S, U, sigmas, _ = mlsvd(T, R, options=options, Tsize=Tsize)
     R1, R2, R3 = S.shape
     if U is not None:
         U1, U2, U3 = U
@@ -1372,7 +1376,7 @@ def find_mlsvd(T, options=None, plot=True, trials=3, step=1, tol=1e-14, Rmax=Non
 
         for t in range(trials):
             S, U, sigmas = None, None, None
-            S, U, sigmas, rel_error = mlsvd(T, 0, options, Tsize=Tsize)
+            S, U, sigmas, rel_error = mlsvd(T, 0, options=options, Tsize=Tsize)
 
             if np.isfinite(rel_error) and rel_error < best_error:
                 best_error = rel_error
@@ -1519,7 +1523,7 @@ def stats(T, R, options=None, num_samples=100):
         Tsize = norm(T[0]) if type(T) == list else norm(T)
 
     # Compute MLSVD.
-    S, U, sigmas, error = mlsvd(T, R, options, Tsize=Tsize)
+    S, U, sigmas, error = mlsvd(T, R, options=options, Tsize=Tsize)
 
     # INITIALIZE RELEVANT ARRAYS
     
@@ -1655,7 +1659,7 @@ def foxit(T, R, options=None, bestof=1):
         Tsize = norm(T[0]) if type(T) == list else norm(T)
 
     # Compute MLSVD.
-    S, U, sigmas, error = mlsvd(T, R, options, Tsize=Tsize)
+    S, U, sigmas, error = mlsvd(T, R, options=options, Tsize=Tsize)
 
     for i in range(bestof):
         options.tol_mlsvd = -1    # this options makes the program to skip the compression step, which is unnecessary now

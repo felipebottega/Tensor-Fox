@@ -190,7 +190,7 @@ def multirank_approx(T, multi_rank, options):
     options.display = 0
     options.trunc_dims = multi_rank
     R_gen = int(ceil( multiply_dims(sorted_dims)/(np.sum(sorted_dims) - L + 1) ))
-    S, U, sigmas, _ = cmpr.mlsvd(T, R_gen, options, Tsize=Tsize)
+    S, U, sigmas, _ = cmpr.mlsvd(T, R_gen, option=options, Tsize=Tsize)
     if U is None:
         return S.copy()
 

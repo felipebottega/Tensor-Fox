@@ -103,6 +103,7 @@ def dGN(T, factors, R, options):
     tol_grad = options.tol_grad
     tol_jump = options.tol_jump
     symm = options.symm
+    nonnegative = options.nonnegative
     display = options.display
     factors_norm = options.factors_norm
     inner_method = options.inner_method 
@@ -215,7 +216,7 @@ def dGN(T, factors, R, options):
 
         # Computation of the Gauss-Newton iteration formula to obtain the new point x + y, where x is the 
         # previous point and y is the new step obtained as the solution of min_y |Ay - b|.
-        inner_parameters = damp, inner_method, cg_maxiter, cg_factor, cg_tol, tol_jump, symm, factors_norm, fix_mode
+        inner_parameters = damp, inner_method, cg_maxiter, cg_factor, cg_tol, tol_jump, symm, nonnegative, factors_norm, fix_mode
         factors, x, y, grad, itn, residualnorm, error, denominator = \
             compute_step(Tsize, T, Tl, reverse_norm, factors, orig_factors, data, x, y, inner_parameters, it, old_error, options)
 
@@ -309,7 +310,7 @@ def compute_step(Tsize, T, Tl, reverse_norm, factors, orig_factors, data, x, y, 
 
     # Initialize first variables.
     L = len(factors)
-    damp, inner_method, cg_maxiter, cg_factor, cg_tol, tol_jump, symm, factors_norm, fix_mode = inner_parameters
+    damp, inner_method, cg_maxiter, cg_factor, cg_tol, tol_jump, symm, nonnegative, factors_norm, fix_mode = inner_parameters
     profile = options.profile
     if type(inner_method) == list:
         inner_method = inner_method[it] if len(inner_method) > it else inner_method[-1]
@@ -351,7 +352,7 @@ def compute_step(Tsize, T, Tl, reverse_norm, factors, orig_factors, data, x, y, 
 
     # Balance and transform factors.
     factors = cnv.x2cpd(x, factors, eq=True if fix_mode==-1 else False)
-    factors = cnv.transform(factors, symm, factors_norm)
+    factors = cnv.transform(factors, symm, nonnegative, factors_norm)
 
     # Some mode may be fixed when the bicpd is called.
     if L == 3:
@@ -379,7 +380,7 @@ def compute_step(Tsize, T, Tl, reverse_norm, factors, orig_factors, data, x, y, 
                     start = time.time()
                 x = concatenate([factors[l].flatten('F') for l in range(L)]) - y
                 factors, x, y, error = compute_dogleg_steps(Tsize, T, Tl, reverse_norm, factors, data, x, y, damp,
-                                                             cg_maxiter, cg_tol, symm, factors_norm, options)
+                                                             cg_maxiter, cg_tol, symm, nonnegative, factors_norm, options)
                 factors = cnv.equalize(factors, factors[0].shape[1])
 
                 # Compute the predicted reduction from the original dGN point.
@@ -962,7 +963,7 @@ def compute_blocks(tmp2, factor, vec, dims, R, l, ll):
     return tmp2
 
 
-def compute_dogleg_steps(Tsize, T, Tl, reverse_norm, factors, data, x, y, damp, cg_maxiter, cg_tol, symm, factors_norm, options):
+def compute_dogleg_steps(Tsize, T, Tl, reverse_norm, factors, data, x, y, damp, cg_maxiter, cg_tol, symm, nonnegative, factors_norm, options):
     """
     Compute Dogleg step.
     """
@@ -993,7 +994,7 @@ def compute_dogleg_steps(Tsize, T, Tl, reverse_norm, factors, data, x, y, damp, 
 
         # Balance and transform factors.
         factors = cnv.x2cpd(x, factors, eq=False)
-        factors = cnv.transform(factors, symm, factors_norm)
+        factors = cnv.transform(factors, symm, nonnegative, factors_norm)
         x = concatenate([factors[l].flatten('F') for l in range(len(factors))])
 
         # Compute error.

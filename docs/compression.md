@@ -35,7 +35,19 @@ print("Relative compression error:",
       np.linalg.norm(T - T_approx) / np.linalg.norm(T))
 ```
 
-The signature is `mlsvd(T, R, options, Tsize=None)`. If `Tsize` is omitted or set to `None`, the Frobenius norm of the input tensor is computed internally: directly for dense tensors, from the nonzero values for in-memory sparse tensors, and in blocks for disk-backed sparse tensors. If the norm is already known, pass it as `Tsize=...` to avoid recomputing it. This is particularly useful when compressing the same large sparse tensor repeatedly.
+The signature is `mlsvd(T, R, options=None, Tsize=None)`. Both `options` and `Tsize` are optional. If `options` is omitted or set to `None`, the default parameters from `make_options()` are used. For a compression with default settings, the call is simply:
+
+```python
+S, U, sigmas, compression_error = tfx.mlsvd(T, 2)
+```
+
+With the default `display=0`, the relative compression error is not computed and `compression_error` is `None` (unless compression is disabled). Pass custom options, as in the first example, to request the error or change the compression settings.
+
+If `Tsize` is omitted or set to `None`, the Frobenius norm of the input tensor is computed internally: directly for dense tensors, from the nonzero values for in-memory sparse tensors, and in blocks for disk-backed sparse tensors. If the norm is already known, pass it as `Tsize=...` to avoid recomputing it, even when using default options. This is particularly useful when compressing the same large sparse tensor repeatedly.
+
+```python
+S, U, sigmas, compression_error = tfx.mlsvd(T, 2, Tsize=np.linalg.norm(T))
+```
 
 The returned quantities are the **core tensor** $\mathcal{S}$, the **MLSVD factor matrices** $\mathbf{U}^{(\ell)}$, the mode-wise singular-value arrays, and the relative compression error (computed when `display > 2` or `display < -1`). When compression is disabled for a dense tensor, the return values are the original tensor, `None`, `None` and `0.0`. A singular-value array may contain `NaN` when the corresponding mode is retained without computing its SVD. For sparse tensors, the compression error is evaluated from the input and core norms without reconstructing the tensor.
 

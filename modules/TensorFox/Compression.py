@@ -44,7 +44,7 @@ import TensorFox.Conversion as cnv
 import TensorFox.MultilinearAlgebra as mlinalg
 
 
-def mlsvd(T, R, options, Tsize=None):
+def mlsvd(T, R, options=None, Tsize=None):
     """
     This function computes a truncated MLSVD of tensors of any order. The output is such that T = (U_1,...,U_L)*S, and
     the core tensor, compression matrices and singular values follow the original mode ordering.
@@ -66,7 +66,7 @@ def mlsvd(T, R, options, Tsize=None):
         An upper bound for the multilinear rank of T. Normally one will use the rank of T.
 
     options : class
-        Class with the parameters previously defined.
+        Class with the parameters previously defined. If None, the default options from make_options() are used.
 
     Tsize : float
         Frobenius norm of T.

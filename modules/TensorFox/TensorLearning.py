@@ -1035,9 +1035,9 @@ def mlsvd_train(T, r, options=None):
 
     Tsize = np.linalg.norm(T)
     if options.display == 3:
-        S, U, sigmas, rel_error = tfx.cmpr.mlsvd(T, r, options, Tsize=Tsize)       
+        S, U, sigmas, rel_error = tfx.cmpr.mlsvd(T, r, options=options, Tsize=Tsize)       
     else:
-        S, U, sigmas, _ = tfx.cmpr.mlsvd(T, r, options, Tsize=Tsize)
+        S, U, sigmas, _ = tfx.cmpr.mlsvd(T, r, options=options, Tsize=Tsize)
 
     R1, R2, R3 = S.shape
     U1, U2, U3 = (None, np.identity(R2), None) if U is None else U

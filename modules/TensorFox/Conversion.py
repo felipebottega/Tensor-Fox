@@ -571,10 +571,11 @@ def change_sign(factors):
     return factors
 
 
-def transform(factors, symm, factors_norm):
+def transform(factors, symm, nonnegative, factors_norm):
     """
     The parameter symm indicates that the objective tensor is symmetric, so the program forces this symmetry over the
     factor matrices.
+    The parameter nonnegative indicates that all values of the factor matrices should be nonnegative.
     The parameter factors_norm forces the factor matrices to always have the same prescribed norm, which is the value
     factors_norm.
     
@@ -583,6 +584,8 @@ def transform(factors, symm, factors_norm):
     factors : list of 2D arrays
         
     symm : bool
+
+    nonnegative: bool
 
     factors_norm : float
 
@@ -600,6 +603,10 @@ def transform(factors, symm, factors_norm):
         factors[0] = s/L
         for l in range(1, L):
             factors[l] = factors[0]
+
+    if nonnegative:
+        for l in range(L):
+            factors[l] = np.maximum(factors[l], 0)
 
     if factors_norm > 0:
         for l in range(L):
