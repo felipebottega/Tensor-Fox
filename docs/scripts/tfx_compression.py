@@ -10,7 +10,7 @@ options.num_threads = 1
 options.display = 3
 
 S, U, sigmas, compression_error = tfx.mlsvd(
-    T, np.linalg.norm(T), 2, options
+    T, 2, options
 )
 print("Core:", S.shape)
 print("MLSVD factor matrix shapes:", [A.shape for A in U])
@@ -22,7 +22,7 @@ print("Relative compression error:",
 
 options.svd_n_components = 5
 options.trunc_dims = [3, 4, 5]
-S, U, sigmas, e = tfx.mlsvd(T, np.linalg.norm(T), 2, options)
+S, U, sigmas, e = tfx.mlsvd(T, 2, options)
 
 
 n, history, S, U, sigmas = tfx.find_mlsvd(

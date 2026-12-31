@@ -132,12 +132,12 @@ class NumericalTests(unittest.TestCase):
         idxs = np.argwhere(T != 0).astype(np.int32); data = T[tuple(idxs.T)]
         with mapped(data) as d, mapped(idxs) as i, tempfile.TemporaryDirectory() as root:
             opt = options(svd_n_components=3, out_of_core_tempdir=root, mlsvd_shortcut=True)
-            S, U, sigmas, _ = cmpr.mlsvd([d, i, T.shape], np.linalg.norm(T), 2, opt)
+            S, U, sigmas, _ = cmpr.mlsvd([d, i, T.shape], 2, opt)
             np.testing.assert_array_equal(S, T)
             for a, s in zip(U, sigmas):
                 np.testing.assert_array_equal(a, np.eye(3)); self.assertTrue(np.isnan(s).all())
             opt.trunc_dims = [2, 2, 2]
-            S, U, sigmas, _ = cmpr.mlsvd([d, i, T.shape], np.linalg.norm(T), 2, opt)
+            S, U, sigmas, _ = cmpr.mlsvd([d, i, T.shape], 2, opt, Tsize=np.linalg.norm(T))
             self.assertEqual(S.shape, (2, 2, 2))
             for a in U:
                 np.testing.assert_allclose(a.T@a, np.eye(2), atol=1e-12)
@@ -146,6 +146,34 @@ class NumericalTests(unittest.TestCase):
                 np.testing.assert_allclose(s[:2], [5, 3], atol=1e-12)
             self.assertAlmostEqual(np.linalg.norm(S), np.sqrt(34))
             self.assertEqual(list(Path(root).iterdir()), [])
+
+    def test_mlsvd_optional_tsize(self):
+        T = np.zeros((3, 3, 3))
+        T[np.arange(3), np.arange(3), np.arange(3)] = [5, 3, 1]
+        idxs = np.argwhere(T != 0).astype(np.int32)
+        data = T[tuple(idxs.T)]
+        Tsize = np.linalg.norm(T)
+        expected_error = 1 / np.sqrt(35)
+
+        with mapped(data) as d, mapped(idxs) as i:
+            cases = (
+                ('dense', T),
+                ('sparse', [data, idxs, T.shape]),
+                ('out_of_core', [d, i, T.shape]),
+            )
+            for name, tensor in cases:
+                for kwargs in ({}, {'Tsize': Tsize}):
+                    with self.subTest(tensor=name, kwargs=kwargs):
+                        opt = options(mlsvd_method='classic', svd_n_components=3,
+                                      trunc_dims=[2, 2, 2], tol_mlsvd=0, display=-2)
+                        with patch.object(aux, 'sparse_norm_out_of_core',
+                                          wraps=aux.sparse_norm_out_of_core) as sparse_norm:
+                            _, _, _, error = cmpr.mlsvd(tensor, 2, opt, **kwargs)
+                            if name == 'out_of_core' and not kwargs:
+                                sparse_norm.assert_called_once()
+                            else:
+                                sparse_norm.assert_not_called()
+                        np.testing.assert_allclose(error, expected_error, rtol=0, atol=1e-12)
 
     def test_sparse_full_residual_includes_implicit_zeros(self):
         d, i, dims, T = sparse_fixture()
@@ -207,7 +235,7 @@ class ValidationTests(unittest.TestCase):
         ranks = [2, 4, 3]
         opt = options(mlsvd_method='classic', svd_n_components=5,
                       trunc_dims=ranks.copy(), tol_mlsvd=0)
-        S, U, sigmas, _ = cmpr.mlsvd(T, np.linalg.norm(T), 2, opt)
+        S, U, sigmas, _ = cmpr.mlsvd(T, 2, opt)
         self.assertEqual(S.shape, tuple(ranks))
         self.assertEqual(opt.trunc_dims, ranks)
         expected = T

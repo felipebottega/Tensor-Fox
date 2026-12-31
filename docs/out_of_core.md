@@ -175,8 +175,10 @@ T = [data, idxs, dims]  # dims: original dataset dimensions
 Tsize = tfx.sparse_norm_out_of_core(data, idxs, dims)
 options = tfx.make_options()
 options.display = 3
-S, U, sigmas, e = tfx.mlsvd(T, Tsize, 5, options)
+S, U, sigmas, e = tfx.mlsvd(T, 5, options, Tsize=Tsize)
 ```
+
+The `Tsize` argument is optional. Calling `tfx.mlsvd(T, 5, options)` computes the Frobenius norm internally using a blockwise scan. Here we compute it once and pass it explicitly so that the subsequent full residual evaluation can reuse the same norm.
 
 When fitting the core separately, multiply each core CPD factor matrix $\mathbf{W}^{(\ell)}$ by its corresponding MLSVD factor matrix $\widetilde{\mathbf{U}}^{(\ell)}$:
 

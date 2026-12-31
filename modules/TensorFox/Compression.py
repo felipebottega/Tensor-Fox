@@ -44,7 +44,7 @@ import TensorFox.Conversion as cnv
 import TensorFox.MultilinearAlgebra as mlinalg
 
 
-def mlsvd(T, Tsize, R, options):
+def mlsvd(T, R, options, Tsize=None):
     """
     This function computes a truncated MLSVD of tensors of any order. The output is such that T = (U_1,...,U_L)*S, and
     the core tensor, compression matrices and singular values follow the original mode ordering.
@@ -62,14 +62,14 @@ def mlsvd(T, Tsize, R, options):
         data[i] is the value at coordinate idxs[i, :]. Both disk-backed arrays may have arbitrary entry order. Temporary 
         disk files are used to group fibers, while the factor matrices and dense compressed core remain in RAM.
 
-    Tsize : float
-        Frobenius norm of T.
-
     R : int
         An upper bound for the multilinear rank of T. Normally one will use the rank of T.
 
     options : class
         Class with the parameters previously defined.
+
+    Tsize : float
+        Frobenius norm of T.
 
     Returns
     -------
@@ -115,6 +115,17 @@ def mlsvd(T, Tsize, R, options):
     else:
         dims = T.shape
         numba.set_num_threads(numba.config.NUMBA_NUM_THREADS if num_threads is None else num_threads)
+
+    # Compute the norm of T.
+    if Tsize is None:
+        if type(T) == list and (isinstance(data, np.memmap) or isinstance(idxs, np.memmap)):
+            Tsize = aux.sparse_norm_out_of_core(data, idxs, dims)
+        else:
+            Tsize = norm(T[0]) if type(T) == list else norm(T)
+
+    if display != 0 and display != 5:
+        print(f'    |T| = {Tsize}')
+
     L = len(dims) 
 
     if type(tol_mlsvd) == list:
@@ -185,7 +196,7 @@ def mlsvd(T, Tsize, R, options):
 
             # Compute (U_1^T,...,U_L^T)*T = S.
             UT = [U[l].T for l in range(L)]
-            if display != 0:
+            if display != 0 and display != 5:
                 print('    Computing sparse multilinear multiplication')
             if profile:
                 start = time.time()
@@ -407,9 +418,9 @@ def clean_compression(U, sigma, Vt, tol_mlsvd, L):
     First, an energy-based truncation is performed by requiring that the relative discarded spectral energy in each mode
     be smaller than tol_mlsvd / L.
 
-    Second, singular values that are simultaneously smaller than 1.49e-8 times the largest singular value and smaller 
-    than 1e-5 in absolute magnitude are discarded. These values are considered strong candidates for numerical zeros,
-    particularly when the singular values are obtained from the decomposition of a Gram matrix.
+    Second, singular values that are simultaneously smaller than 10 x 1.49e-8 times the largest singular value and 
+    smaller than 1e-5 in absolute magnitude are discarded. These values are considered strong candidates for numerical 
+    zeros, particularly when the singular values are obtained from the decomposition of a Gram matrix.
 
     The second criterion is intended to prevent numerical noise from artificially increasing the dimensions of the 
     compressed tensor. However, it does not guarantee that the discarded singular values are exactly zero, and their
@@ -453,7 +464,7 @@ def clean_compression(U, sigma, Vt, tol_mlsvd, L):
     # CLEAN SMALLEST SINGULAR VALUES CANDIDATES FOR BEING ZERO.
     if tol_mlsvd > 0:
         sigma_len = len(sigma)
-        delta1 = 1.49 * 10**(-8)    # sqrt(eps_machine)
+        delta1 = 10 * (1.49 * 10**(-8))    # 10 * sqrt(eps_machine)
         delta2 = 10**(-5)
         for i in range(1, sigma_len):
             if sigma[i] < delta1 * sigma[0] and sigma[i] < delta2:
@@ -1245,7 +1256,7 @@ def mlsvd_out_of_core(data, idxs, dims, R, options, fallback_ranks, ordering=Non
             if out_of_core and options.display != 0 and options.display != 5:
                 print('    Switching to in-memory sparse multilinear multiplication: estimated memory requirement is sufficiently low.')
 
-            if options.display != 0:
+            if options.display != 0 and options.display != 5:
                 print('    Computing sparse multilinear multiplication (in-memory)')
             if profile:
                 start = time.time()

@@ -25,7 +25,7 @@ options.num_threads = 1
 options.display = 3
 
 S, U, sigmas, compression_error = tfx.mlsvd(
-    T, np.linalg.norm(T), 2, options
+    T, 2, options
 )
 print("Core:", S.shape)
 print("MLSVD factor matrix shapes:", [A.shape for A in U])
@@ -34,6 +34,8 @@ T_approx = tfx.multilin_mult(U, tfx.unfold(S, 1), S.shape)
 print("Relative compression error:",
       np.linalg.norm(T - T_approx) / np.linalg.norm(T))
 ```
+
+The signature is `mlsvd(T, R, options, Tsize=None)`. If `Tsize` is omitted or set to `None`, the Frobenius norm of the input tensor is computed internally: directly for dense tensors, from the nonzero values for in-memory sparse tensors, and in blocks for disk-backed sparse tensors. If the norm is already known, pass it as `Tsize=...` to avoid recomputing it. This is particularly useful when compressing the same large sparse tensor repeatedly.
 
 The returned quantities are the **core tensor** $\mathcal{S}$, the **MLSVD factor matrices** $\mathbf{U}^{(\ell)}$, the mode-wise singular-value arrays, and the relative compression error (computed when `display > 2` or `display < -1`). When compression is disabled for a dense tensor, the return values are the original tensor, `None`, `None` and `0.0`. A singular-value array may contain `NaN` when the corresponding mode is retained without computing its SVD. For sparse tensors, the compression error is evaluated from the input and core norms without reconstructing the tensor.
 
@@ -48,7 +50,7 @@ The implementation first chooses how many singular components to compute. With `
 ```python
 options.svd_n_components = 5
 options.trunc_dims = [3, 4, 5]
-S, U, sigmas, e = tfx.mlsvd(T, np.linalg.norm(T), 2, options)
+S, U, sigmas, e = tfx.mlsvd(T, 2, options)
 ```
 
 For dense input, `tol_mlsvd=-1` bypasses compression altogether. This is useful when the tensor already fits in RAM and you need to isolate the effect of the CPD solver. For sparse input, the library instead performs sparse compression with `tol_mlsvd=1e-16`. Setting `tol_mlsvd=0` disables energy-based truncation but does not remove the initial component limit or explicit truncation.

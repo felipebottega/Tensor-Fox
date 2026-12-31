@@ -371,6 +371,7 @@ def output_info(relative_error,
             self.gradients = [gradients_main, gradients_refine]
             self.stop = [stop_main, stop_refine]
             self.init_factors = init_factors
+            self.core_shape = [f.shape[0] for f in init_factors]
             self.conditioning = options.conditioning
             self.options = options
 
